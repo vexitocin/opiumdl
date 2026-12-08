@@ -1,0 +1,796 @@
+#import "OPAppDelegate.h"
+#import "OPTools.h"
+
+static NSString *const kFormat   = @"format";
+static NSString *const kAudioQ   = @"audioQuality";
+static NSString *const kVideoQ   = @"videoQuality";
+static NSString *const kEmbed    = @"embedTags";
+static NSString *const kOutDir   = @"outputDir";
+static NSString *const kHideDock = @"hideDock";
+
+static NSColor *OPAccent(void) {
+    return [NSColor colorWithCalibratedRed:0.62 green:0.45 blue:0.98 alpha:1.0];
+}
+
+static NSTextField *MakeLabel(NSRect frame, NSString *text, NSFont *font, NSColor *color) {
+    NSTextField *t = [[NSTextField alloc] initWithFrame:frame];
+    [t setStringValue:text];
+    [t setBezeled:NO];
+    [t setDrawsBackground:NO];
+    [t setEditable:NO];
+    [t setSelectable:NO];
+    if (font)  [t setFont:font];
+    if (color) [t setTextColor:color];
+    return t;
+}
+
+static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action) {
+    NSButton *b = [[NSButton alloc] initWithFrame:frame];
+    [b setTitle:title];
+    [b setBezelStyle:NSBezelStyleRounded];
+    [b setTarget:target];
+    [b setAction:action];
+    return b;
+}
+
+@implementation OPAppDelegate {
+    NSWindow *_window;
+    NSTextField *_urlField;
+    NSTextField *_statusLabel;
+    NSPopUpButton *_formatPopup;
+    NSPopUpButton *_qualityPopup;
+    NSButton *_embedCheck;
+    NSButton *_tagsButton;
+    NSWindow *_tagsWindow;
+    NSTableView *_tagsTable;
+    NSMutableArray *_tagRows;
+    NSButton *_downloadBtn;
+    NSButton *_actionBtn;
+    NSButton *_folderBtn;
+    NSProgressIndicator *_bar;
+
+    NSStatusItem *_statusItem;
+    NSMenu *_menu;
+    NSMenu *_qualityMenu;
+    NSMenuItem *_statusLine;
+    NSMenuItem *_clipItem;
+    NSMenuItem *_dockItem;
+    NSArray *_formatMenuItems;
+    NSArray *_qualityMenuItems;
+
+    NSArray *_formats;      // array of dictionaries: id, title, video, lossless
+
+    OPDownloader *_dl;
+    BOOL _installing;
+    NSString *_installMsg;
+    double _installFrac;
+    NSString *_flash;
+}
+
+#pragma mark - Lifecycle
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [[NSUserDefaults standardUserDefaults] registerDefaults:@{
+        kFormat: @"mp3", kAudioQ: @"best", kVideoQ: @"1080", kEmbed: @YES, kHideDock: @NO
+    }];
+    _formats = @[
+        @{@"id": @"mp3",    @"title": @"MP3",             @"video": @NO,  @"lossless": @NO},
+        @{@"id": @"m4a",    @"title": @"M4A (AAC)",       @"video": @NO,  @"lossless": @NO},
+        @{@"id": @"opus",   @"title": @"Opus",            @"video": @NO,  @"lossless": @NO},
+        @{@"id": @"vorbis", @"title": @"OGG Vorbis",      @"video": @NO,  @"lossless": @NO},
+        @{@"id": @"flac",   @"title": @"FLAC (lossless)", @"video": @NO,  @"lossless": @YES},
+        @{@"id": @"wav",    @"title": @"WAV (lossless)",  @"video": @NO,  @"lossless": @YES},
+        @{@"id": @"mp4",    @"title": @"Video · MP4",     @"video": @YES, @"lossless": @NO},
+        @{@"id": @"mkv",    @"title": @"Video · MKV",     @"video": @YES, @"lossless": @NO},
+    ];
+    _tagRows = [NSMutableArray array];
+    NSArray *savedTags = [[self prefs] arrayForKey:@"customTagRows"];
+    if (savedTags.count) {
+        for (NSDictionary *row in savedTags) {
+            if ([row isKindOfClass:[NSDictionary class]])
+                [_tagRows addObject:[@{@"key": row[@"key"] ?: @"", @"value": row[@"value"] ?: @""} mutableCopy]];
+        }
+    } else {
+        NSString *legacy = [[self prefs] stringForKey:@"customTags"] ?: @"";
+        for (NSString *entry in [legacy componentsSeparatedByString:@";"]) {
+            NSRange eq = [entry rangeOfString:@"="];
+            if (eq.location != NSNotFound) {
+                NSString *key = [[entry substringToIndex:eq.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                NSString *value = [[entry substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (key.length && value.length) [_tagRows addObject:[@{@"key":key, @"value":value} mutableCopy]];
+            }
+        }
+    }
+    _dl = [[OPDownloader alloc] init];
+    _dl.delegate = self;
+
+    [self buildMainMenu];
+    [self buildWindow];
+    [self buildStatusItem];
+    [self syncSelectors];
+    [self applyDockPolicy];
+
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:kHideDock]) [self showWindow];
+
+    [self refreshUI];
+    [self ensureComponents:nil];     // first launch: fetch yt-dlp + ffmpeg automatically
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return NO; }
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag {
+    [self showWindow];
+    return YES;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note { [_dl cancel]; }
+
+#pragma mark - Preferences and format helpers
+
+- (NSUserDefaults *)prefs { return [NSUserDefaults standardUserDefaults]; }
+
+- (NSString *)outputDir {
+    NSString *s = [[self prefs] stringForKey:kOutDir];
+    return (s.length > 0) ? s : [OPTools defaultOutputDir];
+}
+
+- (NSInteger)formatIndex {
+    NSString *saved = [[self prefs] stringForKey:kFormat];
+    for (NSUInteger i = 0; i < _formats.count; i++) {
+        if ([_formats[i][@"id"] isEqualToString:saved]) return (NSInteger)i;
+    }
+    return 0;
+}
+
+- (NSDictionary *)currentFormat { return _formats[[self formatIndex]]; }
+- (BOOL)isVideo    { return [[self currentFormat][@"video"] boolValue]; }
+- (BOOL)isLossless { return [[self currentFormat][@"lossless"] boolValue]; }
+
+- (NSString *)qualityKey { return [self isVideo] ? kVideoQ : kAudioQ; }
+
+- (NSArray *)qualityValues {
+    if ([self isLossless]) return @[@"best"];
+    if ([self isVideo])    return @[@"best", @"2160", @"1440", @"1080", @"720", @"480", @"360"];
+    return @[@"best", @"320", @"256", @"192", @"128"];
+}
+
+- (NSArray *)qualityTitles {
+    if ([self isLossless]) return @[@"Lossless"];
+    if ([self isVideo])    return @[@"Best", @"2160p (4K)", @"1440p", @"1080p", @"720p", @"480p", @"360p"];
+    return @[@"Best", @"320 kbps", @"256 kbps", @"192 kbps", @"128 kbps"];
+}
+
+- (NSInteger)qualityIndex {
+    NSUInteger i = [[self qualityValues] indexOfObject:[[self prefs] stringForKey:[self qualityKey]]];
+    return (i == NSNotFound) ? 0 : (NSInteger)i;
+}
+
+- (void)setFormatIndex:(NSInteger)i {
+    [[self prefs] setObject:_formats[i][@"id"] forKey:kFormat];
+    [self syncSelectors];
+}
+
+- (void)setQualityIndex:(NSInteger)i {
+    if ([self isLossless]) return;
+    [[self prefs] setObject:[self qualityValues][i] forKey:[self qualityKey]];
+    [self syncSelectors];
+}
+
+/// Brings the window popups and the menu bar submenus in line with the saved choices.
+- (void)syncSelectors {
+    NSInteger fi = [self formatIndex];
+    [_formatPopup selectItemAtIndex:fi];
+    for (NSMenuItem *m in _formatMenuItems) [m setState:([m tag] == fi) ? 1 : 0];
+
+    BOOL lossless = [self isLossless];
+    NSInteger qi = [self qualityIndex];
+
+    [_qualityPopup removeAllItems];
+    [_qualityPopup addItemsWithTitles:[self qualityTitles]];
+    [_qualityPopup selectItemAtIndex:qi];
+    [_qualityPopup setEnabled:(!lossless && ![self isBusy])];
+
+    [_qualityMenu removeAllItems];
+    NSMutableArray *items = [NSMutableArray array];
+    NSArray *titles = [self qualityTitles];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        NSMenuItem *m = [_qualityMenu addItemWithTitle:titles[i]
+                                                action:(lossless ? NULL : @selector(menuQuality:))
+                                         keyEquivalent:@""];
+        if (!lossless) {
+            [m setTarget:self];
+            [m setTag:(NSInteger)i];
+            [m setState:((NSInteger)i == qi) ? 1 : 0];
+        }
+        [items addObject:m];
+    }
+    _qualityMenuItems = items;
+}
+
+#pragma mark - Main menu (needed so ⌘V / ⌘Q work)
+
+- (void)buildMainMenu {
+    NSMenu *bar = [[NSMenu alloc] init];
+
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    [bar addItem:appItem];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Opium"];
+    [app addItemWithTitle:@"Hide Opium" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItemWithTitle:@"Quit Opium" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appItem setSubmenu:app];
+
+    NSMenuItem *editItem = [[NSMenuItem alloc] init];
+    [bar addItem:editItem];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [editItem setSubmenu:edit];
+
+    [NSApp setMainMenu:bar];
+}
+
+#pragma mark - Window
+
+- (void)buildWindow {
+    NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 340)
+                                          styleMask:style
+                                            backing:NSBackingStoreBuffered
+                                              defer:NO];
+    [_window setTitle:@"Opium"];
+    [_window setReleasedWhenClosed:NO];
+    [_window center];
+    NSView *v = [_window contentView];
+
+    [v addSubview:MakeLabel(NSMakeRect(20, 292, 120, 36), @"Opium",
+                            [NSFont boldSystemFontOfSize:28], OPAccent())];
+    [v addSubview:MakeLabel(NSMakeRect(140, 296, 240, 20), @"YouTube, SoundCloud & more",
+                            [NSFont systemFontOfSize:13], [NSColor grayColor])];
+
+    _urlField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 252, 345, 24)];
+    [_urlField setPlaceholderString:@"Paste a YouTube or SoundCloud link…"];
+    [_urlField setTarget:self];
+    [_urlField setAction:@selector(downloadClicked:)];
+    [v addSubview:_urlField];
+    [v addSubview:MakeButton(NSMakeRect(372, 250, 68, 28), @"Paste", self, @selector(pasteClicked:))];
+
+    [v addSubview:MakeLabel(NSMakeRect(20, 217, 50, 17), @"Format:", [NSFont systemFontOfSize:13], nil)];
+    _formatPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(72, 212, 150, 26) pullsDown:NO];
+    for (NSDictionary *f in _formats) [_formatPopup addItemWithTitle:f[@"title"]];
+    [_formatPopup setTarget:self];
+    [_formatPopup setAction:@selector(formatChanged:)];
+    [v addSubview:_formatPopup];
+
+    [v addSubview:MakeLabel(NSMakeRect(235, 217, 52, 17), @"Quality:", [NSFont systemFontOfSize:13], nil)];
+    _qualityPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(290, 212, 150, 26) pullsDown:NO];
+    [_qualityPopup setTarget:self];
+    [_qualityPopup setAction:@selector(qualityChanged:)];
+    [v addSubview:_qualityPopup];
+
+    _embedCheck = [[NSButton alloc] initWithFrame:NSMakeRect(20, 176, 200, 22)];
+    [_embedCheck setButtonType:NSButtonTypeSwitch];
+    [_embedCheck setTitle:@"Cover art & tags"];
+    [_embedCheck setState:[[self prefs] boolForKey:kEmbed] ? 1 : 0];
+    [_embedCheck setTarget:self];
+    [_embedCheck setAction:@selector(embedToggled:)];
+    [v addSubview:_embedCheck];
+
+    _tagsButton = MakeButton(NSMakeRect(20, 126, 160, 28), @"Custom Tags…", self, @selector(showTagsWindow:));
+    [v addSubview:_tagsButton];
+
+    _downloadBtn = MakeButton(NSMakeRect(350, 126, 90, 32), @"Download", self, @selector(downloadClicked:));
+    [_downloadBtn setKeyEquivalent:@"\r"];
+    [v addSubview:_downloadBtn];
+
+    _bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 91, 420, 12)];
+    [_bar setMinValue:0];
+    [_bar setMaxValue:100];
+    [_bar setIndeterminate:YES];
+    [_bar setHidden:YES];
+    [v addSubview:_bar];
+
+    _statusLabel = MakeLabel(NSMakeRect(20, 39, 420, 45), @"", [NSFont systemFontOfSize:12], nil);
+    [[_statusLabel cell] setWraps:YES];
+    [[_statusLabel cell] setLineBreakMode:NSLineBreakByWordWrapping];
+    [v addSubview:_statusLabel];
+
+    _folderBtn = MakeButton(NSMakeRect(20, 10, 230, 26), @"", self, @selector(chooseFolder:));
+    [v addSubview:_folderBtn];
+    [self updateFolderButton];
+
+    _actionBtn = MakeButton(NSMakeRect(320, 10, 120, 26), @"", self, @selector(actionClicked:));
+    [_actionBtn setHidden:YES];
+    [v addSubview:_actionBtn];
+}
+
+- (void)updateFolderButton {
+    [_folderBtn setTitle:[NSString stringWithFormat:@"Save to: %@…", [[self outputDir] lastPathComponent]]];
+}
+
+- (void)showWindow {
+    [NSApp activateIgnoringOtherApps:YES];
+    [_window makeKeyAndOrderFront:nil];
+}
+
+#pragma mark - Menu bar item
+
+- (NSImage *)menuBarIcon {
+    // Custom poppy glyph shipped in Resources/MenuIcon.png (black + alpha, drawn as a template).
+    NSString *path = [[NSBundle mainBundle] pathForResource:@"MenuIcon" ofType:@"png"];
+    NSImage *custom = path ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
+    if (custom) {
+        [custom setSize:NSMakeSize(18, 18)];     // source is 72px, so it stays sharp on Retina
+        [custom setTemplate:YES];
+        return custom;
+    }
+    return [self fallbackMenuBarIcon];
+}
+
+- (NSImage *)fallbackMenuBarIcon {
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [[NSColor blackColor] set];
+        NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(2, 2, 14, 14)];
+        [ring setLineWidth:1.5];
+        [ring stroke];
+
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow setLineWidth:1.6];
+        [arrow setLineCapStyle:NSLineCapStyleRound];
+        [arrow setLineJoinStyle:NSLineJoinStyleRound];
+        [arrow moveToPoint:NSMakePoint(9, 12.5)];
+        [arrow lineToPoint:NSMakePoint(9, 5.5)];
+        [arrow moveToPoint:NSMakePoint(5.8, 8.6)];
+        [arrow lineToPoint:NSMakePoint(9, 5.4)];
+        [arrow lineToPoint:NSMakePoint(12.2, 8.6)];
+        [arrow stroke];
+        return YES;
+    }];
+    [img setTemplate:YES];
+    return img;
+}
+
+- (NSMenuItem *)addMenuItem:(NSString *)title action:(SEL)action {
+    NSMenuItem *item = [_menu addItemWithTitle:title action:action keyEquivalent:@""];
+    [item setTarget:self];
+    return item;
+}
+
+- (void)buildStatusItem {
+    _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSImage *icon = [self menuBarIcon];
+    if ([_statusItem respondsToSelector:@selector(button)]) {
+        NSStatusBarButton *b = [_statusItem button];
+        [b setImage:icon];
+        [b setImagePosition:NSImageLeft];
+        [b setToolTip:@"Opium"];
+    } else {
+        [_statusItem setImage:icon];
+        [_statusItem setHighlightMode:YES];
+        [_statusItem setToolTip:@"Opium"];
+    }
+
+    _menu = [[NSMenu alloc] initWithTitle:@"Opium"];
+    _statusLine = [_menu addItemWithTitle:@"Opium — idle" action:NULL keyEquivalent:@""];
+    [_menu addItem:[NSMenuItem separatorItem]];
+
+    _clipItem = [self addMenuItem:@"Download Link from Clipboard" action:@selector(menuClipboard:)];
+    [self addMenuItem:@"Open Opium Window" action:@selector(menuShowWindow:)];
+    [_menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *fItem = [[NSMenuItem alloc] initWithTitle:@"Format" action:NULL keyEquivalent:@""];
+    NSMenu *fMenu = [[NSMenu alloc] initWithTitle:@"Format"];
+    NSMutableArray *fItems = [NSMutableArray array];
+    for (NSUInteger i = 0; i < _formats.count; i++) {
+        NSMenuItem *m = [fMenu addItemWithTitle:_formats[i][@"title"] action:@selector(menuFormat:) keyEquivalent:@""];
+        [m setTarget:self];
+        [m setTag:(NSInteger)i];
+        [fItems addObject:m];
+    }
+    _formatMenuItems = fItems;
+    [fItem setSubmenu:fMenu];
+    [_menu addItem:fItem];
+
+    NSMenuItem *qItem = [[NSMenuItem alloc] initWithTitle:@"Quality" action:NULL keyEquivalent:@""];
+    _qualityMenu = [[NSMenu alloc] initWithTitle:@"Quality"];
+    [qItem setSubmenu:_qualityMenu];
+    [_menu addItem:qItem];
+
+    [_menu addItem:[NSMenuItem separatorItem]];
+    [self addMenuItem:@"Open Downloads Folder" action:@selector(menuOpenFolder:)];
+    [self addMenuItem:@"Install / Update Components…" action:@selector(menuInstall:)];
+    _dockItem = [self addMenuItem:@"Show Opium in Dock" action:@selector(menuToggleDock:)];
+    [_menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quit = [_menu addItemWithTitle:@"Quit Opium" action:@selector(terminate:) keyEquivalent:@""];
+    [quit setTarget:NSApp];
+
+    [_statusItem setMenu:_menu];
+}
+
+- (void)setBarTitle:(NSString *)t {
+    NSString *s = t ? t : @"";
+    if ([_statusItem respondsToSelector:@selector(button)]) [[_statusItem button] setTitle:s];
+    else [_statusItem setTitle:s];
+}
+
+- (void)applyDockPolicy {
+    BOOL hide = [[self prefs] boolForKey:kHideDock];
+    [NSApp setActivationPolicy:hide ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+    [_dockItem setState:hide ? 0 : 1];
+}
+
+#pragma mark - UI state
+
+- (BOOL)isBusy { return _installing || _dl.state == OPStateWorking; }
+
+- (void)refreshUI {
+    BOOL working = (_dl.state == OPStateWorking);
+    BOOL busy = [self isBusy];
+
+    NSString *text = @"Paste a link and press Download.";
+    NSString *menuLine = @"Opium — idle";
+    NSString *barTitle = @"";
+    NSString *actionTitle = nil;
+    double prog = -1;
+    BOOL showBar = NO;
+
+    if (_installing) {
+        text = (_installFrac >= 0)
+            ? [NSString stringWithFormat:@"%@… %d%%", _installMsg, (int)(_installFrac * 100)]
+            : [_installMsg stringByAppendingString:@"…"];
+        prog = _installFrac;
+        showBar = YES;
+        menuLine = [@"Opium — " stringByAppendingString:text];
+        barTitle = @"…";
+    } else if (working) {
+        prog = _dl.progress;
+        showBar = YES;
+        text = (prog >= 0)
+            ? [NSString stringWithFormat:@"%@ — %d%%", _dl.label, (int)(prog * 100)]
+            : _dl.label;
+        menuLine = [@"Opium — " stringByAppendingString:text];
+        barTitle = (prog >= 0) ? [NSString stringWithFormat:@"%d%%", (int)(prog * 100)] : @"…";
+        actionTitle = @"Cancel";
+    } else if (_dl.state == OPStateDone) {
+        NSString *name = _dl.message ? _dl.message : @"";
+        text = [@"✓ Saved " stringByAppendingString:name];
+        menuLine = text;
+        actionTitle = @"Show in Finder";
+    } else if (_dl.state == OPStateFailed) {
+        NSString *msg = _dl.message ? _dl.message : @"Something went wrong.";
+        text = [@"⚠ " stringByAppendingString:msg];
+        menuLine = @"Opium — last download failed";
+    }
+    if (!busy && _flash) barTitle = _flash;
+
+    if (menuLine.length > 60) menuLine = [[menuLine substringToIndex:57] stringByAppendingString:@"…"];
+
+    [_statusLabel setStringValue:text];
+    [_statusLine setTitle:menuLine];
+    [self setBarTitle:barTitle];
+
+    [_bar setHidden:!showBar];
+    if (showBar && prog >= 0) {
+        [_bar stopAnimation:nil];
+        [_bar setIndeterminate:NO];
+        [_bar setDoubleValue:prog * 100.0];
+    } else if (showBar) {
+        [_bar setIndeterminate:YES];
+        [_bar startAnimation:nil];
+    } else {
+        [_bar stopAnimation:nil];
+    }
+
+    [_downloadBtn setEnabled:!busy];
+    [_folderBtn setEnabled:!busy];
+    [_formatPopup setEnabled:!busy];
+    [_qualityPopup setEnabled:(!busy && ![self isLossless])];
+    [_tagsButton setEnabled:!busy];
+    if (actionTitle) { [_actionBtn setTitle:actionTitle]; [_actionBtn setHidden:NO]; }
+    else             { [_actionBtn setHidden:YES]; }
+}
+
+- (void)flash:(NSString *)s {
+    _flash = s;
+    NSString *mine = s;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if ([self->_flash isEqualToString:mine]) {
+            self->_flash = nil;
+            [self refreshUI];
+        }
+    });
+}
+
+- (void)downloaderDidChange:(OPDownloader *)d {
+    if (d.state == OPStateDone) {
+        [self flash:@"✓"];
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setAlertStyle:NSAlertStyleInformational];
+        [alert setMessageText:@"Download complete"];
+        [alert setInformativeText:[NSString stringWithFormat:@"Saved %@ to %@", d.message ?: @"your files", [self outputDir]]];
+        [alert addButtonWithTitle:@"OK"];
+        [alert addButtonWithTitle:@"Show in Finder"];
+        if ([alert runModal] == NSAlertSecondButtonReturn) [self revealResult];
+    } else if (d.state == OPStateFailed) {
+        [self flash:@"!"];
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setAlertStyle:NSAlertStyleCritical];
+        [alert setMessageText:@"Download failed"];
+        [alert setInformativeText:d.message ?: @"An unknown error occurred."];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
+    [self refreshUI];
+}
+
+#pragma mark - Components
+
+- (void)ensureComponents:(void (^)(void))then {
+    if ([OPTools findYtDlp] && [OPTools findFfmpeg]) {
+        if (then) then();
+        return;
+    }
+    if (_installing) return;
+    _installing = YES;
+    _installMsg = @"Setting up";
+    _installFrac = -1;
+    [self refreshUI];
+    [self runInstallForce:NO then:then];
+}
+
+- (void)runInstallForce:(BOOL)force then:(void (^)(void))then {
+    [OPTools installForce:force
+                 progress:^(NSString *label, double f) {
+                     self->_installMsg = label;
+                     self->_installFrac = f;
+                     [self refreshUI];
+                 }
+               completion:^(NSString *err) {
+                     self->_installing = NO;
+                     if (err) {
+                         [self->_dl failWithMessage:err];
+                     } else {
+                         [self refreshUI];
+                         if (then) then();
+                     }
+                 }];
+}
+
+#pragma mark - Downloading
+
+- (void)beginDownload:(NSString *)raw {
+    if ([self isBusy]) return;
+    NSString *link = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *scheme = [[[NSURL URLWithString:link] scheme] lowercaseString];
+    BOOL ok = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+    if (!ok) {
+        [_dl failWithMessage:@"Copy or paste a full link starting with http:// or https://"];
+        return;
+    }
+    [_urlField setStringValue:link];
+    [self saveTagRows];
+    [self ensureComponents:^{ [self startNow:link]; }];
+}
+
+- (void)startNow:(NSString *)link {
+    [_dl startLink:link
+            format:[self currentFormat][@"id"]
+             video:[self isVideo]
+           quality:[self qualityValues][[self qualityIndex]]
+         embedTags:[[self prefs] boolForKey:kEmbed]
+        customTags:[self serializedCustomTags]
+         outputDir:[self outputDir]
+             ytdlp:[OPTools findYtDlp]
+            ffmpeg:[OPTools findFfmpeg]
+        searchPath:[OPTools searchPath]];
+}
+
+#pragma mark - Window actions
+
+- (void)pasteClicked:(id)sender {
+    NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+    if (s) [_urlField setStringValue:[s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+}
+
+- (void)downloadClicked:(id)sender { [self beginDownload:[_urlField stringValue]]; }
+
+- (void)formatChanged:(id)sender  { [self setFormatIndex:[_formatPopup indexOfSelectedItem]]; }
+
+- (void)qualityChanged:(id)sender { [self setQualityIndex:[_qualityPopup indexOfSelectedItem]]; }
+
+- (void)embedToggled:(id)sender { [[self prefs] setBool:([_embedCheck state] != 0) forKey:kEmbed]; }
+
+
+#pragma mark - Custom tag editor
+
+- (NSString *)serializedCustomTags {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSDictionary *row in _tagRows) {
+        NSString *key = [row[@"key"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *value = [row[@"value"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (key.length && value.length) [parts addObject:[NSString stringWithFormat:@"%@=%@", key, value]];
+    }
+    return [parts componentsJoinedByString:@";"];
+}
+
+- (void)saveTagRows {
+    [[self prefs] setObject:_tagRows forKey:@"customTagRows"];
+    [[self prefs] setObject:[self serializedCustomTags] forKey:@"customTags"];
+}
+
+- (void)showTagsWindow:(id)sender {
+    if (_tagsWindow) {
+        [NSApp activateIgnoringOtherApps:YES];
+        [_tagsWindow makeKeyAndOrderFront:nil];
+        return;
+    }
+
+    _tagsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 330)
+                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+                                                 backing:NSBackingStoreBuffered defer:NO];
+    [_tagsWindow setTitle:@"Opium — Custom Tags"];
+    [_tagsWindow setReleasedWhenClosed:NO];
+    [_tagsWindow setDelegate:self];
+    [_tagsWindow center];
+    NSView *content = [_tagsWindow contentView];
+
+    [content addSubview:MakeLabel(NSMakeRect(18, 292, 440, 20),
+        @"Add metadata fields to embed in downloaded files.",
+        [NSFont systemFontOfSize:12], [NSColor secondaryLabelColor])];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18, 64, 444, 218)];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setBorderType:NSBezelBorder];
+    _tagsTable = [[NSTableView alloc] initWithFrame:[[scroll contentView] bounds]];
+    [_tagsTable setDataSource:self];
+    [_tagsTable setDelegate:self];
+    [_tagsTable setUsesAlternatingRowBackgroundColors:YES];
+
+    NSTableColumn *keyCol = [[NSTableColumn alloc] initWithIdentifier:@"key"];
+    [[keyCol headerCell] setStringValue:@"Tag"];
+    [keyCol setWidth:145];
+    [keyCol setEditable:YES];
+    [_tagsTable addTableColumn:keyCol];
+
+    NSTableColumn *valueCol = [[NSTableColumn alloc] initWithIdentifier:@"value"];
+    [[valueCol headerCell] setStringValue:@"Value"];
+    [valueCol setWidth:285];
+    [valueCol setEditable:YES];
+    [_tagsTable addTableColumn:valueCol];
+
+    [scroll setDocumentView:_tagsTable];
+    [content addSubview:scroll];
+
+    [content addSubview:MakeButton(NSMakeRect(18, 18, 90, 28), @"Add Row", self, @selector(addTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(116, 18, 110, 28), @"Remove Row", self, @selector(removeTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(372, 18, 90, 28), @"Done", self, @selector(closeTagsWindow:))];
+
+    [NSApp activateIgnoringOtherApps:YES];
+    [_tagsWindow makeKeyAndOrderFront:nil];
+    if (_tagRows.count == 0) {
+        [_tagRows addObjectsFromArray:@[
+            [@{@"key":@"artist", @"value":@""} mutableCopy],
+            [@{@"key":@"album", @"value":@""} mutableCopy],
+            [@{@"key":@"genre", @"value":@""} mutableCopy],
+            [@{@"key":@"date", @"value":@""} mutableCopy]
+        ]];
+    }
+    [_tagsTable reloadData];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    return (NSInteger)_tagRows.count;
+}
+
+- (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    return _tagRows[(NSUInteger)row][[column identifier]] ?: @"";
+}
+
+- (void)tableView:(NSTableView *)tableView setObjectValue:(id)value forTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    _tagRows[(NSUInteger)row][[column identifier]] = [value description] ?: @"";
+}
+
+- (void)addTagRow:(id)sender {
+    [_tagRows addObject:[@{@"key":@"", @"value":@""} mutableCopy]];
+    [_tagsTable reloadData];
+    [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:_tagRows.count - 1] byExtendingSelection:NO];
+    [_tagsTable editColumn:0 row:_tagRows.count - 1 withEvent:nil select:YES];
+}
+
+- (void)removeTagRow:(id)sender {
+    NSInteger row = [_tagsTable selectedRow];
+    if (row >= 0 && (NSUInteger)row < _tagRows.count) {
+        [_tagRows removeObjectAtIndex:(NSUInteger)row];
+        [_tagsTable reloadData];
+    }
+}
+
+- (void)closeTagsWindow:(id)sender {
+    [_tagsWindow makeFirstResponder:nil];
+    [self saveTagRows];
+    [_tagsWindow orderOut:nil];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    if ([notification object] == _tagsWindow) {
+        [_tagsWindow makeFirstResponder:nil];
+        [self saveTagRows];
+    }
+}
+
+- (void)chooseFolder:(id)sender {
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    [p setCanChooseDirectories:YES];
+    [p setCanChooseFiles:NO];
+    [p setCanCreateDirectories:YES];
+    [p setPrompt:@"Choose"];
+    [p setDirectoryURL:[NSURL fileURLWithPath:[self outputDir]]];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([p runModal] == NSModalResponseOK && [p URL]) {
+        [[self prefs] setObject:[[p URL] path] forKey:kOutDir];
+        [self updateFolderButton];
+    }
+}
+
+- (void)actionClicked:(id)sender {
+    if (_dl.state == OPStateWorking) { [_dl cancel]; return; }
+    [self revealResult];
+}
+
+- (void)revealResult {
+    NSString *f = _dl.lastFile;
+    if (f && [[NSFileManager defaultManager] fileExistsAtPath:f]) {
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:f]]];
+    } else {
+        [[NSWorkspace sharedWorkspace] openFile:[self outputDir]];
+    }
+}
+
+#pragma mark - Menu bar actions
+
+- (void)menuClipboard:(id)sender {
+    NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+    if (!s) {
+        [_dl failWithMessage:@"The clipboard has no text. Copy a supported media link first."];
+        return;
+    }
+    [self beginDownload:s];
+}
+
+- (void)menuShowWindow:(id)sender { [self showWindow]; }
+
+- (void)menuFormat:(NSMenuItem *)sender  { if (![self isBusy]) [self setFormatIndex:[sender tag]]; }
+
+- (void)menuQuality:(NSMenuItem *)sender { if (![self isBusy]) [self setQualityIndex:[sender tag]]; }
+
+- (void)menuOpenFolder:(id)sender { [[NSWorkspace sharedWorkspace] openFile:[self outputDir]]; }
+
+- (void)menuInstall:(id)sender {
+    if ([self isBusy]) return;
+    _installing = YES;
+    _installMsg = @"Updating components";
+    _installFrac = -1;
+    [self refreshUI];
+    [self runInstallForce:YES then:nil];
+}
+
+- (void)menuToggleDock:(id)sender {
+    BOOL hide = ![[self prefs] boolForKey:kHideDock];
+    [[self prefs] setBool:hide forKey:kHideDock];
+    [self applyDockPolicy];
+    if (!hide) [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL a = [item action];
+    if (a == @selector(menuClipboard:)) return ![self isBusy];
+    if (a == @selector(menuFormat:) || a == @selector(menuQuality:)) return ![self isBusy];
+    return YES;
+}
+
+@end
