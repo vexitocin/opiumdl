@@ -24,17 +24,16 @@ opiumdl currently supports macOS 10.13 and later:
 - macOS 14 Sonoma 
 - macOS 15 Sequoia 
 - macOS 26 Tahoe *(Untested)*
-
-**macOS 27 Golden Gate is Unsupported** as of now, as opiumdl only currently covers intel systems.
+- macOS 27 Golden Gate *(Untested)*
 
 Untested OS Versions **SHOULD** work, but *I haven't* tested them myself.
 
-Any OS X Version with the name of a Big Cat, will not work!
+Any OS X Version before 10.13 **MAY** work, **EXCEPT big cats!**
 
 ### Apple Silicon:
-A Native Apple Silicon version is currently in development. It will support newer Macs running macOS 11 Big Sur or later.
+Apple Silicon support is Beta!
 
-**Rosetta support is not confirmed**, so it may or may not work.
+macOS 11+ only, as Apple Silicon released with Big Sur.
 
 ### Features:
 
