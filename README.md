@@ -7,18 +7,14 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Language-Objective--C-purple?style=flat-square" />
   <img src="https://img.shields.io/github/v/release/vexitocin/opiumdl?style=flat-square&label=Latest%20Release&color=purple" />
-  <img src="https://img.shields.io/badge/macOS-10.9+-purple?style=flat-square&logo=apple&logoColor=white" />
+  <img src="https://img.shields.io/badge/macOS-10.13+-purple?style=flat-square&logo=apple&logoColor=white" />
 </p>
 
 
 
 
 ### Supported macOS versions:
-opiumdl currently supports:
-- OS X 10.9 Mavericks
-- OS X 10.10 Yosemite
-- OS X 10.11 El Capitan
-- OS X 10.12 Sierra
+opiumdl currently supports macOS 10.13 and later:
 - OS X 10.13 High Sierra
 - OS X 10.14 Mojave
 - OS X 10.15 Catalina

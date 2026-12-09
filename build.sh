@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds Opium.app with clang (Objective-C, AppKit). No Swift runtime, so it can target old OS X.
+# Builds Opium.app with clang (Objective-C, AppKit).
 # Needs Xcode or the Command Line Tools (xcode-select --install).
 #
-#   MIN_X86 = oldest macOS for the Intel slice   (default 10.9)
+#   MIN_X86 = oldest macOS for the Intel slice   (default 10.13)
 #   SKIP_ARM=1 to build Intel only
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MIN_X86="${MIN_X86:-10.9}"
+MIN_X86="${MIN_X86:-10.13}"
 APP="build/Opium.app"
 FLAGS=(-fobjc-arc -O2 -Wno-deprecated-declarations -Wno-unguarded-availability-new -framework Cocoa)
 
