@@ -23,9 +23,10 @@ opiumdl currently supports:
 - OS X 10.14 Mojave
 - OS X 10.15 Catalina
 - macOS 11 Big Sur
-- macOS 12 Monterey *(Untested)*
-- macOS 13 Ventura *(Untested)*
-- macOS 14 Sonoma *(Untested)*
+- macOS 12 Monterey
+- macOS 13 Ventura 
+- macOS 14 Sonoma 
+- macOS 15 Sequoia 
 - macOS 26 Tahoe *(Untested)*
 
 **macOS 27 Golden Gate is Unsupported** as of now, as opiumdl only currently covers intel systems.
