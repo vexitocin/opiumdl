@@ -45,6 +45,9 @@ macOS 11+ only, as Apple Silicon released with Big Sur.
 - Playlist and Album downloading
 - Download queue for multiple links
 - Advanced custom tag editor with presets, search, duplicate, reorder, and cleanup
+- Custom yt-dlp filename templates
+- Download history with duplicate-link warnings
+- System notifications and quick playback of the latest download
 
 ### Build and package
 

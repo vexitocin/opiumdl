@@ -35,6 +35,7 @@
           quality:(NSString *)quality
         embedTags:(BOOL)embed
        customTags:(NSString *)customTags
+   outputTemplate:(NSString *)outputTemplate
         outputDir:(NSString *)outputDir
             ytdlp:(NSString *)ytdlp
            ffmpeg:(NSString *)ffmpeg
@@ -55,7 +56,7 @@
         @"--yes-playlist", @"--newline", @"--no-colors",
         @"--ffmpeg-location", ffmpeg,
         @"-P", outputDir,
-        @"-o", @"%(title)s.%(ext)s"]];
+        @"-o", (outputTemplate.length ? outputTemplate : @"%(title)s.%(ext)s")]];
 
     BOOL canEmbedArt = NO;
     if (video) {

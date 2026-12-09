@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, OPState) {
           quality:(NSString *)quality
         embedTags:(BOOL)embed
        customTags:(NSString *)customTags
+   outputTemplate:(NSString *)outputTemplate
         outputDir:(NSString *)outputDir
             ytdlp:(NSString *)ytdlp
            ffmpeg:(NSString *)ffmpeg

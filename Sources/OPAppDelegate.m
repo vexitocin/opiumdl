@@ -1,5 +1,6 @@
 #import "OPAppDelegate.h"
 #import "OPTools.h"
+#import <UserNotifications/UserNotifications.h>
 
 static NSString *const kFormat   = @"format";
 static NSString *const kAudioQ   = @"audioQuality";
@@ -7,6 +8,8 @@ static NSString *const kVideoQ   = @"videoQuality";
 static NSString *const kEmbed    = @"embedTags";
 static NSString *const kOutDir   = @"outputDir";
 static NSString *const kHideDock = @"hideDock";
+static NSString *const kFilenameTemplate = @"filenameTemplate";
+static NSString *const kDownloadHistory = @"downloadHistory";
 
 static NSColor *OPAccent(void) {
     return [NSColor colorWithCalibratedRed:0.62 green:0.45 blue:0.98 alpha:1.0];
@@ -109,7 +112,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [[NSUserDefaults standardUserDefaults] registerDefaults:@{
-        kFormat: @"mp3", kAudioQ: @"best", kVideoQ: @"1080", kEmbed: @YES, kHideDock: @NO
+        kFormat: @"mp3", kAudioQ: @"best", kVideoQ: @"1080", kEmbed: @YES, kHideDock: @NO, kFilenameTemplate: @"%(title)s.%(ext)s"
     }];
     _formats = @[
         @{@"id": @"mp3",    @"title": @"MP3",             @"video": @NO,  @"lossless": @NO},
@@ -475,6 +478,9 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
     [_menu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:@"Open Downloads Folder" action:@selector(menuOpenFolder:)];
+    [self addMenuItem:@"Download History…" action:@selector(showDownloadHistory:)];
+    [self addMenuItem:@"Play Latest Download" action:@selector(playLatestDownload:)];
+    [self addMenuItem:@"Filename Template…" action:@selector(showFilenameTemplateSettings:)];
     [self addMenuItem:@"Install / Update Components…" action:@selector(menuInstall:)];
     _updateMenuItem = [self addMenuItem:@"Check for Opium Updates…" action:@selector(checkForUpdates:)];
     _dockItem = [self addMenuItem:@"Show Opium in Dock" action:@selector(menuToggleDock:)];
@@ -583,16 +589,15 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
 - (void)downloaderDidChange:(OPDownloader *)d {
     if (d.state == OPStateDone) {
+        NSDictionary *completedItem = [_activeQueueItem copy] ?: @{};
         if (_activeQueueItem) _activeQueueItem[@"status"] = @"Done";
         _activeQueueItem = nil;
         [self flash:@"✓"];
-        NSAlert *alert = [[NSAlert alloc] init];
-        [alert setAlertStyle:NSAlertStyleInformational];
-        [alert setMessageText:@"Download complete"];
-        [alert setInformativeText:[NSString stringWithFormat:@"Saved %@ to %@", d.message ?: @"your files", [self outputDir]]];
-        [alert addButtonWithTitle:@"OK"];
-        [alert addButtonWithTitle:@"Show in Finder"];
-        if ([alert runModal] == NSAlertSecondButtonReturn) [self revealResult];
+        NSMutableArray *history = [[[self prefs] arrayForKey:kDownloadHistory] mutableCopy] ?: [NSMutableArray array];
+        [history insertObject:@{@"url": completedItem[@"link"] ?: @"", @"name": d.message ?: @"Download", @"path": d.lastFile ?: @"", @"date": @([[NSDate date] timeIntervalSince1970]), @"format": completedItem[@"format"] ?: @""} atIndex:0];
+        if (history.count > 500) [history removeObjectsInRange:NSMakeRange(500, history.count - 500)];
+        [[self prefs] setObject:history forKey:kDownloadHistory];
+        [self postDownloadNotificationTitle:@"Download complete" body:[NSString stringWithFormat:@"Saved %@", d.message ?: @"your file"]];
     } else if (d.state == OPStateFailed) {
         if (_activeQueueItem) _activeQueueItem[@"status"] = @"Failed";
         _activeQueueItem = nil;
@@ -670,6 +675,20 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
             }
             continue;
         }
+        NSArray *history = [[self prefs] arrayForKey:kDownloadHistory] ?: @[];
+        BOOL duplicate = NO;
+        for (NSDictionary *entry in history) {
+            if ([entry[@"url"] isEqualToString:link]) { duplicate = YES; break; }
+        }
+        if (duplicate) {
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.alertStyle = NSAlertStyleWarning;
+            alert.messageText = @"Already downloaded";
+            alert.informativeText = @"This exact link appears in Opium's download history. Add it again anyway?";
+            [alert addButtonWithTitle:@"Download Again"];
+            [alert addButtonWithTitle:@"Skip"];
+            if ([alert runModal] != NSAlertFirstButtonReturn) continue;
+        }
         [self enqueueLink:link];
         added = YES;
     }
@@ -709,6 +728,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
            quality:quality
          embedTags:embedTags
         customTags:customTags
+    outputTemplate:([[self prefs] stringForKey:kFilenameTemplate] ?: @"%(title)s.%(ext)s")
          outputDir:outputDir
              ytdlp:[OPTools findYtDlp]
             ffmpeg:[OPTools findFfmpeg]
@@ -1104,6 +1124,61 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     } else {
         [[NSWorkspace sharedWorkspace] openFile:[self outputDir]];
     }
+}
+
+#pragma mark - Library, history and preferences
+
+- (void)postDownloadNotificationTitle:(NSString *)title body:(NSString *)body {
+    if (@available(macOS 10.14, *)) {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
+            if (!granted) return;
+            UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+            content.title = title; content.body = body;
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString] content:content trigger:nil];
+            [center addNotificationRequest:request withCompletionHandler:nil];
+        }];
+    }
+}
+
+- (void)showFilenameTemplateSettings:(id)sender {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"Filename template";
+    alert.informativeText = @"Use yt-dlp fields such as %(title)s, %(uploader)s, %(playlist_title)s and %(ext)s.";
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 24)];
+    field.stringValue = [[self prefs] stringForKey:kFilenameTemplate] ?: @"%(title)s.%(ext)s";
+    alert.accessoryView = field;
+    [alert addButtonWithTitle:@"Save"]; [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] == NSAlertFirstButtonReturn && field.stringValue.length) {
+        [[self prefs] setObject:field.stringValue forKey:kFilenameTemplate];
+        [self flash:@"Filename template saved"];
+    }
+}
+
+- (void)playLatestDownload:(id)sender {
+    NSDictionary *latest = [[[self prefs] arrayForKey:kDownloadHistory] firstObject];
+    NSString *path = latest[@"path"];
+    if (path.length && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        [[NSWorkspace sharedWorkspace] openFile:path];
+    } else {
+        [self flash:@"No playable download in history"];
+    }
+}
+
+- (void)showDownloadHistory:(id)sender {
+    NSArray *history = [[self prefs] arrayForKey:kDownloadHistory] ?: @[];
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = [NSString stringWithFormat:@"Download History (%lu)", (unsigned long)history.count];
+    NSMutableString *summary = [NSMutableString string];
+    for (NSDictionary *entry in [history subarrayWithRange:NSMakeRange(0, MIN(history.count, 15))]) {
+        [summary appendFormat:@"• %@ — %@\n", entry[@"name"] ?: @"Download", entry[@"format"] ?: @""];
+    }
+    if (!history.count) [summary appendString:@"No downloads yet."];
+    alert.informativeText = summary;
+    [alert addButtonWithTitle:@"Open Downloads Folder"]; [alert addButtonWithTitle:@"Clear History"]; [alert addButtonWithTitle:@"Close"];
+    NSModalResponse result = [alert runModal];
+    if (result == NSAlertFirstButtonReturn) [self menuOpenFolder:nil];
+    else if (result == NSAlertSecondButtonReturn) [[self prefs] removeObjectForKey:kDownloadHistory];
 }
 
 #pragma mark - Menu bar actions
