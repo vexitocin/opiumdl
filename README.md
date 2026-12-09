@@ -52,6 +52,8 @@ A Native Apple Silicon version is currently in development. It will support newe
 The macOS GitHub Actions workflow builds a universal app and creates an installer
 package. Run it from the Actions tab, push to `main`, or push a `v*` tag.
 Tag builds publish `Opium.pkg` and its SHA-256 checksum to a GitHub release.
+Use **Check for Opium Updates…** in the menu bar menu to find and open the latest
+release installer. macOS Installer will ask you to approve installation.
 
 ### Issues and Pull Requests:
 If you encounter a Bug, or would like to contribute to opiumdl, you can!

@@ -29,7 +29,12 @@ jobs:
         run: sudo xcode-select --switch /Applications/Xcode.app
 
       - name: Build application
-        run: ./build.sh
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$VERSION" == "$GITHUB_REF_NAME" ]] || [[ -z "$VERSION" ]]; then
+            VERSION="2.0"
+          fi
+          APP_VERSION="$VERSION" ./build.sh
 
       - name: Verify application
         run: |

@@ -33,6 +33,33 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     return b;
 }
 
+static NSArray *OPVersionComponents(NSString *version) {
+    NSString *normalized = [version hasPrefix:@"v"] ? [version substringFromIndex:1] : version;
+    NSArray *parts = [normalized componentsSeparatedByString:@"."];
+    if (parts.count == 0) return nil;
+
+    NSMutableArray *components = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSString *part in parts) {
+        if (part.length == 0) return nil;
+        NSScanner *scanner = [NSScanner scannerWithString:part];
+        long long value = 0;
+        if (![scanner scanLongLong:&value] || ![scanner isAtEnd] || value < 0) return nil;
+        [components addObject:@(value)];
+    }
+    return components;
+}
+
+static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
+    NSUInteger count = MAX(left.count, right.count);
+    for (NSUInteger i = 0; i < count; i++) {
+        long long a = i < left.count ? [left[i] longLongValue] : 0;
+        long long b = i < right.count ? [right[i] longLongValue] : 0;
+        if (a < b) return NSOrderedAscending;
+        if (a > b) return NSOrderedDescending;
+    }
+    return NSOrderedSame;
+}
+
 @implementation OPAppDelegate {
     NSWindow *_window;
     NSTextField *_urlField;
@@ -60,6 +87,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     NSMenuItem *_statusLine;
     NSMenuItem *_clipItem;
     NSMenuItem *_dockItem;
+    NSMenuItem *_updateMenuItem;
     NSArray *_formatMenuItems;
     NSArray *_qualityMenuItems;
 
@@ -72,6 +100,9 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     NSString *_installMsg;
     double _installFrac;
     NSString *_flash;
+    BOOL _updateCheckInProgress;
+    NSURLSessionDataTask *_updateCheckTask;
+    NSURLSessionDownloadTask *_updateDownloadTask;
 }
 
 #pragma mark - Lifecycle
@@ -445,6 +476,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     [_menu addItem:[NSMenuItem separatorItem]];
     [self addMenuItem:@"Open Downloads Folder" action:@selector(menuOpenFolder:)];
     [self addMenuItem:@"Install / Update Components…" action:@selector(menuInstall:)];
+    _updateMenuItem = [self addMenuItem:@"Check for Opium Updates…" action:@selector(checkForUpdates:)];
     _dockItem = [self addMenuItem:@"Show Opium in Dock" action:@selector(menuToggleDock:)];
     [_menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [_menu addItemWithTitle:@"Quit Opium" action:@selector(terminate:) keyEquivalent:@""];
@@ -1093,6 +1125,180 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
 
 - (void)menuOpenFolder:(id)sender { [[NSWorkspace sharedWorkspace] openFile:[self outputDir]]; }
 
+- (void)checkForUpdates:(id)sender {
+    if (_updateCheckInProgress) return;
+
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/vexitocin/opiumdl/releases/latest"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                      timeoutInterval:30.0];
+    [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [request setValue:@"Opium-Updater" forHTTPHeaderField:@"User-Agent"];
+
+    _updateCheckInProgress = YES;
+    [_updateMenuItem setTitle:@"Checking for Opium Updates…"];
+    [_updateMenuItem setEnabled:NO];
+
+    _updateCheckTask = [[NSURLSession sharedSession]
+        dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSDictionary *release = nil;
+            NSString *failure = nil;
+            if (error) {
+                failure = [NSString stringWithFormat:@"Couldn't check for updates: %@", error.localizedDescription];
+            } else if (![response isKindOfClass:[NSHTTPURLResponse class]] ||
+                       [(NSHTTPURLResponse *)response statusCode] != 200) {
+                failure = @"GitHub did not return a valid release.";
+            } else if (data.length == 0) {
+                failure = @"GitHub returned an empty release response.";
+            } else {
+                NSError *jsonError = nil;
+                id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
+                if (![json isKindOfClass:[NSDictionary class]]) {
+                    failure = jsonError
+                        ? [NSString stringWithFormat:@"Couldn't read the release information: %@", jsonError.localizedDescription]
+                        : @"GitHub returned invalid release information.";
+                } else {
+                    release = json;
+                }
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_updateCheckTask = nil;
+                if (failure) {
+                    [self finishUpdateCheck];
+                    [self showUpdateError:failure];
+                    return;
+                }
+                [self handleLatestRelease:release];
+            });
+        }];
+    [_updateCheckTask resume];
+}
+
+- (void)handleLatestRelease:(NSDictionary *)release {
+    NSString *tag = [release[@"tag_name"] isKindOfClass:[NSString class]] ? release[@"tag_name"] : nil;
+    NSArray *latestVersion = tag ? OPVersionComponents(tag) : nil;
+    NSString *installed = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSArray *installedVersion = OPVersionComponents(installed);
+    if (!latestVersion || !installedVersion) {
+        [self finishUpdateCheck];
+        [self showUpdateError:@"The installed or published version number is invalid."];
+        return;
+    }
+
+    if (OPCompareVersions(latestVersion, installedVersion) != NSOrderedDescending) {
+        [self finishUpdateCheck];
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setAlertStyle:NSAlertStyleInformational];
+        [alert setMessageText:@"Opium is up to date"];
+        [alert setInformativeText:[NSString stringWithFormat:@"You're running version %@.", installed]];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
+
+    NSString *packageURLString = nil;
+    NSArray *assets = [release[@"assets"] isKindOfClass:[NSArray class]] ? release[@"assets"] : @[];
+    for (NSDictionary *asset in assets) {
+        if ([asset isKindOfClass:[NSDictionary class]] &&
+            [asset[@"name"] isKindOfClass:[NSString class]] &&
+            [asset[@"name"] isEqualToString:@"Opium.pkg"] &&
+            [asset[@"browser_download_url"] isKindOfClass:[NSString class]]) {
+            packageURLString = asset[@"browser_download_url"];
+            break;
+        }
+    }
+
+    NSURL *packageURL = packageURLString ? [NSURL URLWithString:packageURLString] : nil;
+    if (!packageURL || ![[packageURL.scheme lowercaseString] isEqualToString:@"https"] ||
+        ![[packageURL.host lowercaseString] isEqualToString:@"github.com"]) {
+        [self finishUpdateCheck];
+        [self showUpdateError:@"The latest GitHub release does not contain a valid Opium.pkg asset."];
+        return;
+    }
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setAlertStyle:NSAlertStyleInformational];
+    [alert setMessageText:[NSString stringWithFormat:@"Opium %@ is available", tag]];
+    [alert setInformativeText:[NSString stringWithFormat:
+        @"You're running %@. Download the installer package and open it to install the update?",
+        installed]];
+    [alert addButtonWithTitle:@"Download & Open Installer"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        [self downloadUpdateFromURL:packageURL version:tag];
+    } else {
+        [self finishUpdateCheck];
+    }
+}
+
+- (void)downloadUpdateFromURL:(NSURL *)url version:(NSString *)version {
+    [_updateMenuItem setTitle:@"Downloading Opium Update…"];
+    _updateDownloadTask = [[NSURLSession sharedSession]
+        downloadTaskWithURL:url
+        completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
+            NSString *failure = nil;
+            NSURL *savedPackage = nil;
+            if (error) {
+                failure = [NSString stringWithFormat:@"Couldn't download the update: %@", error.localizedDescription];
+            } else if (![response isKindOfClass:[NSHTTPURLResponse class]] ||
+                       [(NSHTTPURLResponse *)response statusCode] != 200) {
+                failure = @"The update download did not complete successfully.";
+            } else {
+                NSArray *downloadDirs = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES);
+                NSString *downloadDir = downloadDirs.count ? downloadDirs[0] :
+                    [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+                NSString *filename = [NSString stringWithFormat:@"Opium-%@-%@.pkg",
+                                      version, [[NSUUID UUID] UUIDString]];
+                NSURL *directoryURL = [NSURL fileURLWithPath:downloadDir isDirectory:YES];
+                savedPackage = [directoryURL URLByAppendingPathComponent:filename];
+                NSError *fileError = nil;
+                if (![[NSFileManager defaultManager] createDirectoryAtURL:directoryURL
+                                              withIntermediateDirectories:YES
+                                                               attributes:nil
+                                                                    error:&fileError] ||
+                    ![[NSFileManager defaultManager] moveItemAtURL:location
+                                                             toURL:savedPackage
+                                                             error:&fileError]) {
+                    failure = [NSString stringWithFormat:@"Couldn't save the update package: %@",
+                               fileError.localizedDescription ?: @"Unknown file error."];
+                    savedPackage = nil;
+                }
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_updateDownloadTask = nil;
+                [self finishUpdateCheck];
+                if (failure) {
+                    [self showUpdateError:failure];
+                    return;
+                }
+                if (![[NSWorkspace sharedWorkspace] openURL:savedPackage]) {
+                    [self showUpdateError:[NSString stringWithFormat:
+                        @"The package was downloaded to %@, but macOS couldn't open Installer.",
+                        savedPackage.path]];
+                }
+            });
+        }];
+    [_updateDownloadTask resume];
+}
+
+- (void)finishUpdateCheck {
+    _updateCheckInProgress = NO;
+    [_updateMenuItem setTitle:@"Check for Opium Updates…"];
+    [_updateMenuItem setEnabled:YES];
+}
+
+- (void)showUpdateError:(NSString *)message {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setAlertStyle:NSAlertStyleCritical];
+    [alert setMessageText:@"Opium Update"];
+    [alert setInformativeText:message];
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+}
+
 - (void)menuInstall:(id)sender {
     if ([self isBusy]) return;
     _installing = YES;
@@ -1113,6 +1319,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     SEL a = [item action];
     if (a == @selector(menuClipboard:)) return ![self isBusy];
     if (a == @selector(menuFormat:) || a == @selector(menuQuality:)) return ![self isBusy];
+    if (a == @selector(checkForUpdates:)) return !_updateCheckInProgress;
     return YES;
 }
 

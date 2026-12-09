@@ -27,6 +27,14 @@ fi
 rm -f build/Opium-x86_64 build/Opium-arm64
 
 cp Info.plist "$APP/Contents/Info.plist"
+if [ -n "${APP_VERSION:-}" ]; then
+  if [[ ! "$APP_VERSION" =~ ^[0-9]+([.][0-9]+){1,2}$ ]]; then
+    echo "APP_VERSION must be a numeric version such as 2.1 or 2.1.0." >&2
+    exit 1
+  fi
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$APP/Contents/Info.plist"
+fi
 cp Resources/* "$APP/Contents/Resources/"
 codesign --force --sign - "$APP" 2>/dev/null || true
 
