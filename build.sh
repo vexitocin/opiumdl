@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 
 MIN_X86="${MIN_X86:-10.13}"
 APP="build/Opium.app"
-FLAGS=(-fobjc-arc -O2 -Wno-deprecated-declarations -Wno-unguarded-availability-new -framework Cocoa)
+FLAGS=(-fobjc-arc -O2 -Wno-deprecated-declarations -Wno-unguarded-availability-new -framework Cocoa -weak_framework UserNotifications)
 
 rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
