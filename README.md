@@ -47,6 +47,14 @@ A Native Apple Silicon version is currently in development. It will support newe
 - Lossless audio
 - Auto Tags for Audio
 - Playlist and Album downloading
+- Download queue for multiple links
+- Advanced custom tag editor with presets, search, duplicate, reorder, and cleanup
+
+### Build and package
+
+The macOS GitHub Actions workflow builds a universal app and creates an installer
+package. Run it from the Actions tab, push to `main`, or push a `v*` tag.
+Tag builds publish `Opium.pkg` and its SHA-256 checksum to a GitHub release.
 
 ### Issues and Pull Requests:
 If you encounter a Bug, or would like to contribute to opiumdl, you can!

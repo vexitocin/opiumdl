@@ -43,11 +43,16 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     NSButton *_tagsButton;
     NSWindow *_tagsWindow;
     NSTableView *_tagsTable;
+    NSTextField *_tagSearchField;
+    NSPopUpButton *_tagPresetPopup;
+    NSTextField *_tagSummaryLabel;
     NSMutableArray *_tagRows;
     NSButton *_downloadBtn;
     NSButton *_actionBtn;
     NSButton *_folderBtn;
     NSProgressIndicator *_bar;
+    NSTableView *_queueTable;
+    NSButton *_clearQueueBtn;
 
     NSStatusItem *_statusItem;
     NSMenu *_menu;
@@ -61,6 +66,8 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     NSArray *_formats;      // array of dictionaries: id, title, video, lossless
 
     OPDownloader *_dl;
+    NSMutableArray *_downloadQueue;
+    NSMutableDictionary *_activeQueueItem;
     BOOL _installing;
     NSString *_installMsg;
     double _installFrac;
@@ -84,6 +91,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
         @{@"id": @"mkv",    @"title": @"Video · MKV",     @"video": @YES, @"lossless": @NO},
     ];
     _tagRows = [NSMutableArray array];
+    _downloadQueue = [NSMutableArray array];
     NSArray *savedTags = [[self prefs] arrayForKey:@"customTagRows"];
     if (savedTags.count) {
         for (NSDictionary *row in savedTags) {
@@ -239,7 +247,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
 
 - (void)buildWindow {
     NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 340)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 340)
                                           styleMask:style
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
@@ -307,6 +315,39 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     _actionBtn = MakeButton(NSMakeRect(320, 10, 120, 26), @"", self, @selector(actionClicked:));
     [_actionBtn setHidden:YES];
     [v addSubview:_actionBtn];
+
+    [v addSubview:MakeLabel(NSMakeRect(480, 292, 260, 20), @"Download Queue",
+                            [NSFont boldSystemFontOfSize:13], OPAccent())];
+
+    NSScrollView *queueScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(480, 40, 260, 242)];
+    [queueScroll setHasVerticalScroller:YES];
+    [queueScroll setBorderType:NSBezelBorder];
+    _queueTable = [[NSTableView alloc] initWithFrame:[[queueScroll contentView] bounds]];
+    [_queueTable setDataSource:self];
+    [_queueTable setDelegate:self];
+    [_queueTable setUsesAlternatingRowBackgroundColors:YES];
+    [_queueTable setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];
+
+    NSTableColumn *linkColumn = [[NSTableColumn alloc] initWithIdentifier:@"link"];
+    [[linkColumn headerCell] setStringValue:@"Link"];
+    [linkColumn setWidth:170];
+    [_queueTable addTableColumn:linkColumn];
+
+    NSTableColumn *statusColumn = [[NSTableColumn alloc] initWithIdentifier:@"status"];
+    [[statusColumn headerCell] setStringValue:@"Status"];
+    [statusColumn setWidth:82];
+    [_queueTable addTableColumn:statusColumn];
+
+    [queueScroll setDocumentView:_queueTable];
+    [v addSubview:queueScroll];
+
+    _clearQueueBtn = MakeButton(NSMakeRect(480, 10, 120, 26), @"Clear Finished",
+                                self, @selector(clearQueue:));
+    [v addSubview:_clearQueueBtn];
+
+    NSButton *removeBtn = MakeButton(NSMakeRect(620, 10, 120, 26), @"Remove",
+                                     self, @selector(removeQueuedItem:));
+    [v addSubview:removeBtn];
 }
 
 - (void)updateFolderButton {
@@ -486,7 +527,9 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
         [_bar stopAnimation:nil];
     }
 
-    [_downloadBtn setEnabled:!busy];
+    [_downloadBtn setEnabled:!_installing];
+    [_downloadBtn setTitle:busy ? @"Add to Queue" : @"Download"];
+    [_clearQueueBtn setEnabled:_downloadQueue.count > 0];
     [_folderBtn setEnabled:!busy];
     [_formatPopup setEnabled:!busy];
     [_qualityPopup setEnabled:(!busy && ![self isLossless])];
@@ -508,6 +551,8 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
 
 - (void)downloaderDidChange:(OPDownloader *)d {
     if (d.state == OPStateDone) {
+        if (_activeQueueItem) _activeQueueItem[@"status"] = @"Done";
+        _activeQueueItem = nil;
         [self flash:@"✓"];
         NSAlert *alert = [[NSAlert alloc] init];
         [alert setAlertStyle:NSAlertStyleInformational];
@@ -517,6 +562,8 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
         [alert addButtonWithTitle:@"Show in Finder"];
         if ([alert runModal] == NSAlertSecondButtonReturn) [self revealResult];
     } else if (d.state == OPStateFailed) {
+        if (_activeQueueItem) _activeQueueItem[@"status"] = @"Failed";
+        _activeQueueItem = nil;
         [self flash:@"!"];
         NSAlert *alert = [[NSAlert alloc] init];
         [alert setAlertStyle:NSAlertStyleCritical];
@@ -524,8 +571,15 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
         [alert setInformativeText:d.message ?: @"An unknown error occurred."];
         [alert addButtonWithTitle:@"OK"];
         [alert runModal];
+    } else if (d.state == OPStateIdle) {
+        if (_activeQueueItem) {
+            _activeQueueItem[@"status"] = @"Cancelled";
+            _activeQueueItem = nil;
+        }
     }
+    [_queueTable reloadData];
     [self refreshUI];
+    [self startNextQueuedJob];
 }
 
 #pragma mark - Components
@@ -564,30 +618,95 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
 #pragma mark - Downloading
 
 - (void)beginDownload:(NSString *)raw {
-    if ([self isBusy]) return;
-    NSString *link = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *scheme = [[[NSURL URLWithString:link] scheme] lowercaseString];
-    BOOL ok = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
-    if (!ok) {
-        [_dl failWithMessage:@"Copy or paste a full link starting with http:// or https://"];
-        return;
+    NSArray *parts = [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    BOOL added = NO;
+    for (NSString *part in parts) {
+        NSString *link = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!link.length) continue;
+        NSString *scheme = [[[NSURL URLWithString:link] scheme] lowercaseString];
+        BOOL ok = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+        if (!ok) {
+            if (_activeQueueItem || _dl.state == OPStateWorking) {
+                NSAlert *alert = [[NSAlert alloc] init];
+                [alert setAlertStyle:NSAlertStyleWarning];
+                [alert setMessageText:@"Invalid download link"];
+                [alert setInformativeText:@"Copy or paste a full link starting with http:// or https://"];
+                [alert addButtonWithTitle:@"OK"];
+                [alert runModal];
+            } else {
+                [_dl failWithMessage:@"Copy or paste a full link starting with http:// or https://"];
+            }
+            continue;
+        }
+        [self enqueueLink:link];
+        added = YES;
     }
-    [_urlField setStringValue:link];
-    [self saveTagRows];
-    [self ensureComponents:^{ [self startNow:link]; }];
+    if (added) {
+        [_urlField setStringValue:@""];
+        [_queueTable reloadData];
+        [self refreshUI];
+        [self startNextQueuedJob];
+    }
 }
 
-- (void)startNow:(NSString *)link {
+- (void)enqueueLink:(NSString *)link {
+    [self saveTagRows];
+    NSMutableDictionary *item = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"link": link,
+        @"status": @"Queued",
+        @"format": [self currentFormat][@"id"],
+        @"video": @([self isVideo]),
+        @"quality": [self qualityValues][[self qualityIndex]],
+        @"embedTags": @([[self prefs] boolForKey:kEmbed]),
+        @"customTags": [self serializedCustomTags],
+        @"outputDir": [self outputDir]
+    }];
+    [_downloadQueue addObject:item];
+}
+
+- (void)startNow:(NSString *)link
+          format:(NSString *)format
+           video:(BOOL)video
+         quality:(NSString *)quality
+       embedTags:(BOOL)embedTags
+      customTags:(NSString *)customTags
+       outputDir:(NSString *)outputDir {
     [_dl startLink:link
-            format:[self currentFormat][@"id"]
-             video:[self isVideo]
-           quality:[self qualityValues][[self qualityIndex]]
-         embedTags:[[self prefs] boolForKey:kEmbed]
-        customTags:[self serializedCustomTags]
-         outputDir:[self outputDir]
+            format:format
+             video:video
+           quality:quality
+         embedTags:embedTags
+        customTags:customTags
+         outputDir:outputDir
              ytdlp:[OPTools findYtDlp]
             ffmpeg:[OPTools findFfmpeg]
         searchPath:[OPTools searchPath]];
+}
+
+- (void)startNextQueuedJob {
+    if (_installing || _activeQueueItem || _dl.state == OPStateWorking) return;
+
+    NSMutableDictionary *next = nil;
+    for (NSMutableDictionary *item in _downloadQueue) {
+        if ([item[@"status"] isEqualToString:@"Queued"]) {
+            next = item;
+            break;
+        }
+    }
+    if (!next) return;
+
+    next[@"status"] = @"Downloading";
+    _activeQueueItem = next;
+    [_queueTable reloadData];
+    [self ensureComponents:^{
+        [self startNow:next[@"link"]
+                format:next[@"format"]
+                 video:[next[@"video"] boolValue]
+               quality:next[@"quality"]
+             embedTags:[next[@"embedTags"] boolValue]
+            customTags:next[@"customTags"]
+             outputDir:next[@"outputDir"]];
+    }];
 }
 
 #pragma mark - Window actions
@@ -630,7 +749,7 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
         return;
     }
 
-    _tagsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 330)
+    _tagsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 540, 400)
                                                styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                  backing:NSBackingStoreBuffered defer:NO];
     [_tagsWindow setTitle:@"Opium — Custom Tags"];
@@ -639,11 +758,27 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     [_tagsWindow center];
     NSView *content = [_tagsWindow contentView];
 
-    [content addSubview:MakeLabel(NSMakeRect(18, 292, 440, 20),
-        @"Add metadata fields to embed in downloaded files.",
+    [content addSubview:MakeLabel(NSMakeRect(18, 362, 504, 20),
+        @"Manage the metadata fields embedded in downloaded files.",
         [NSFont systemFontOfSize:12], [NSColor secondaryLabelColor])];
 
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18, 64, 444, 218)];
+    [content addSubview:MakeLabel(NSMakeRect(18, 326, 48, 20),
+        @"Preset:", [NSFont systemFontOfSize:12], nil)];
+    _tagPresetPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(68, 322, 170, 26) pullsDown:NO];
+    [_tagPresetPopup addItemsWithTitles:@[@"Choose a preset…", @"Music", @"Album", @"Video", @"Podcast"]];
+    [_tagPresetPopup setTarget:self];
+    [_tagPresetPopup setAction:@selector(tagPresetChanged:)];
+    [content addSubview:_tagPresetPopup];
+
+    [content addSubview:MakeLabel(NSMakeRect(252, 326, 48, 20),
+        @"Search:", [NSFont systemFontOfSize:12], nil)];
+    _tagSearchField = [[NSTextField alloc] initWithFrame:NSMakeRect(302, 323, 220, 24)];
+    [_tagSearchField setPlaceholderString:@"Find a tag"];
+    [_tagSearchField setTarget:self];
+    [_tagSearchField setAction:@selector(searchTags:)];
+    [content addSubview:_tagSearchField];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18, 92, 504, 218)];
     [scroll setHasVerticalScroller:YES];
     [scroll setBorderType:NSBezelBorder];
     _tagsTable = [[NSTableView alloc] initWithFrame:[[scroll contentView] bounds]];
@@ -659,16 +794,24 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
 
     NSTableColumn *valueCol = [[NSTableColumn alloc] initWithIdentifier:@"value"];
     [[valueCol headerCell] setStringValue:@"Value"];
-    [valueCol setWidth:285];
+    [valueCol setWidth:345];
     [valueCol setEditable:YES];
     [_tagsTable addTableColumn:valueCol];
 
     [scroll setDocumentView:_tagsTable];
     [content addSubview:scroll];
 
-    [content addSubview:MakeButton(NSMakeRect(18, 18, 90, 28), @"Add Row", self, @selector(addTagRow:))];
-    [content addSubview:MakeButton(NSMakeRect(116, 18, 110, 28), @"Remove Row", self, @selector(removeTagRow:))];
-    [content addSubview:MakeButton(NSMakeRect(372, 18, 90, 28), @"Done", self, @selector(closeTagsWindow:))];
+    _tagSummaryLabel = MakeLabel(NSMakeRect(18, 64, 504, 20), @"",
+                                 [NSFont systemFontOfSize:11], [NSColor secondaryLabelColor]);
+    [content addSubview:_tagSummaryLabel];
+
+    [content addSubview:MakeButton(NSMakeRect(18, 18, 80, 28), @"Add", self, @selector(addTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(104, 18, 80, 28), @"Duplicate", self, @selector(duplicateTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(190, 18, 80, 28), @"Remove", self, @selector(removeTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(276, 18, 48, 28), @"Up", self, @selector(moveTagUp:))];
+    [content addSubview:MakeButton(NSMakeRect(330, 18, 48, 28), @"Down", self, @selector(moveTagDown:))];
+    [content addSubview:MakeButton(NSMakeRect(384, 18, 70, 28), @"Clean", self, @selector(cleanTagRows:))];
+    [content addSubview:MakeButton(NSMakeRect(460, 18, 62, 28), @"Done", self, @selector(closeTagsWindow:))];
 
     [NSApp activateIgnoringOtherApps:YES];
     [_tagsWindow makeKeyAndOrderFront:nil];
@@ -680,24 +823,62 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
             [@{@"key":@"date", @"value":@""} mutableCopy]
         ]];
     }
+    [self updateTagSummary];
     [_tagsTable reloadData];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    if (tableView == _queueTable) return (NSInteger)_downloadQueue.count;
     return (NSInteger)_tagRows.count;
 }
 
 - (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    if (tableView == _queueTable) {
+        NSDictionary *item = _downloadQueue[(NSUInteger)row];
+        if ([[column identifier] isEqualToString:@"link"]) {
+            NSString *link = item[@"link"] ?: @"";
+            NSURL *url = [NSURL URLWithString:link];
+            return url.lastPathComponent.length ? url.lastPathComponent : link;
+        }
+        return item[@"status"] ?: @"";
+    }
     return _tagRows[(NSUInteger)row][[column identifier]] ?: @"";
 }
 
 - (void)tableView:(NSTableView *)tableView setObjectValue:(id)value forTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    if (tableView == _queueTable) return;
     _tagRows[(NSUInteger)row][[column identifier]] = [value description] ?: @"";
+    [self saveTagRows];
+    [self updateTagSummary];
+}
+
+- (void)clearQueue:(id)sender {
+    NSMutableArray *remaining = [NSMutableArray array];
+    for (NSMutableDictionary *item in _downloadQueue) {
+        NSString *status = item[@"status"] ?: @"";
+        if ([status isEqualToString:@"Queued"] ||
+            [status isEqualToString:@"Downloading"] ||
+            item == _activeQueueItem) {
+            [remaining addObject:item];
+        }
+    }
+    _downloadQueue = remaining;
+    [_queueTable reloadData];
+}
+
+- (void)removeQueuedItem:(id)sender {
+    NSInteger row = [_queueTable selectedRow];
+    if (row < 0 || (NSUInteger)row >= _downloadQueue.count) return;
+    NSMutableDictionary *item = _downloadQueue[(NSUInteger)row];
+    if (item == _activeQueueItem || [item[@"status"] isEqualToString:@"Downloading"]) return;
+    [_downloadQueue removeObjectAtIndex:(NSUInteger)row];
+    [_queueTable reloadData];
 }
 
 - (void)addTagRow:(id)sender {
     [_tagRows addObject:[@{@"key":@"", @"value":@""} mutableCopy]];
     [_tagsTable reloadData];
+    [self updateTagSummary];
     [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:_tagRows.count - 1] byExtendingSelection:NO];
     [_tagsTable editColumn:0 row:_tagRows.count - 1 withEvent:nil select:YES];
 }
@@ -707,7 +888,149 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     if (row >= 0 && (NSUInteger)row < _tagRows.count) {
         [_tagRows removeObjectAtIndex:(NSUInteger)row];
         [_tagsTable reloadData];
+        [self saveTagRows];
+        [self updateTagSummary];
     }
+}
+
+- (void)duplicateTagRow:(id)sender {
+    NSInteger row = [_tagsTable selectedRow];
+    if (row < 0 || (NSUInteger)row >= _tagRows.count) return;
+    NSDictionary *source = _tagRows[(NSUInteger)row];
+    NSDictionary *copy = @{@"key": source[@"key"] ?: @"", @"value": source[@"value"] ?: @""};
+    [_tagRows insertObject:[copy mutableCopy] atIndex:(NSUInteger)row + 1];
+    [_tagsTable reloadData];
+    [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row + 1] byExtendingSelection:NO];
+    [self saveTagRows];
+    [self updateTagSummary];
+}
+
+- (void)moveTagUp:(id)sender {
+    NSInteger row = [_tagsTable selectedRow];
+    if (row <= 0 || (NSUInteger)row >= _tagRows.count) return;
+    [_tagRows exchangeObjectAtIndex:(NSUInteger)row withObjectAtIndex:(NSUInteger)row - 1];
+    [_tagsTable reloadData];
+    [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row - 1] byExtendingSelection:NO];
+    [self saveTagRows];
+}
+
+- (void)moveTagDown:(id)sender {
+    NSInteger row = [_tagsTable selectedRow];
+    if (row < 0 || (NSUInteger)row + 1 >= _tagRows.count) return;
+    [_tagRows exchangeObjectAtIndex:(NSUInteger)row withObjectAtIndex:(NSUInteger)row + 1];
+    [_tagsTable reloadData];
+    [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row + 1] byExtendingSelection:NO];
+    [self saveTagRows];
+}
+
+- (void)searchTags:(id)sender {
+    NSString *query = [[_tagSearchField stringValue]
+                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!query.length) return;
+    NSStringCompareOptions options = NSCaseInsensitiveSearch;
+    for (NSUInteger i = 0; i < _tagRows.count; i++) {
+        NSDictionary *row = _tagRows[i];
+        NSString *key = row[@"key"] ?: @"";
+        NSString *value = row[@"value"] ?: @"";
+        if ([key rangeOfString:query options:options].location != NSNotFound ||
+            [value rangeOfString:query options:options].location != NSNotFound) {
+            [_tagsTable selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
+            [_tagsTable scrollRowToVisible:(NSInteger)i];
+            return;
+        }
+    }
+}
+
+- (void)tagPresetChanged:(id)sender {
+    NSInteger index = [_tagPresetPopup indexOfSelectedItem];
+    if (index <= 0) return;
+
+    NSArray *keys = nil;
+    switch (index) {
+        case 1:
+            keys = @[@"artist", @"title", @"album", @"album_artist", @"track", @"disc", @"genre", @"date", @"composer", @"comment"];
+            break;
+        case 2:
+            keys = @[@"album", @"album_artist", @"artist", @"title", @"track", @"disc", @"publisher", @"date", @"genre", @"copyright"];
+            break;
+        case 3:
+            keys = @[@"title", @"artist", @"album", @"date", @"genre", @"show", @"episode", @"comment"];
+            break;
+        case 4:
+            keys = @[@"show", @"episode", @"title", @"artist", @"album", @"publisher", @"date", @"genre", @"comment"];
+            break;
+        default:
+            return;
+    }
+
+    if (_tagRows.count) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setAlertStyle:NSAlertStyleWarning];
+        [alert setMessageText:@"Replace current tags?"];
+        [alert setInformativeText:@"Applying a preset replaces all current tag fields."];
+        [alert addButtonWithTitle:@"Replace"];
+        [alert addButtonWithTitle:@"Cancel"];
+        if ([alert runModal] != NSAlertFirstButtonReturn) {
+            [_tagPresetPopup selectItemAtIndex:0];
+            return;
+        }
+    }
+
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *key in keys) {
+        [rows addObject:[@{@"key": key, @"value": @""} mutableCopy]];
+    }
+    _tagRows = rows;
+    [_tagPresetPopup selectItemAtIndex:0];
+    [_tagsTable reloadData];
+    [self saveTagRows];
+    [self updateTagSummary];
+}
+
+- (void)cleanTagRows:(id)sender {
+    NSMutableArray *cleaned = [NSMutableArray array];
+    NSMutableSet *seenKeys = [NSMutableSet set];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+                               @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."];
+    for (NSDictionary *row in _tagRows) {
+        NSString *key = [row[@"key"]
+                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *value = [row[@"value"]
+                           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        key = [[key lowercaseString] stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+        key = [[key componentsSeparatedByCharactersInSet:[allowed invertedSet]] componentsJoinedByString:@""];
+        if (!key.length || !value.length || [seenKeys containsObject:key]) continue;
+        [seenKeys addObject:key];
+        [cleaned addObject:[@{@"key": key, @"value": value} mutableCopy]];
+    }
+    _tagRows = cleaned;
+    [_tagsTable reloadData];
+    [self saveTagRows];
+    [self updateTagSummary];
+}
+
+- (void)updateTagSummary {
+    if (!_tagSummaryLabel) return;
+    NSUInteger valid = 0;
+    NSMutableSet *keys = [NSMutableSet set];
+    NSUInteger duplicates = 0;
+    for (NSDictionary *row in _tagRows) {
+        NSString *keyValue = row[@"key"] ?: @"";
+        NSString *key = [[keyValue stringByTrimmingCharactersInSet:
+                          [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        NSString *valueValue = row[@"value"] ?: @"";
+        NSString *value = [valueValue stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!key.length || !value.length) continue;
+        valid++;
+        if ([keys containsObject:key]) duplicates++;
+        [keys addObject:key];
+    }
+    NSString *summary = [NSString stringWithFormat:@"%lu valid tag%@",
+                         (unsigned long)valid, valid == 1 ? @"" : @"s"];
+    if (duplicates) summary = [summary stringByAppendingFormat:@" · %lu duplicate%@",
+                               (unsigned long)duplicates, duplicates == 1 ? @"" : @"s"];
+    [_tagSummaryLabel setStringValue:summary];
 }
 
 - (void)closeTagsWindow:(id)sender {
