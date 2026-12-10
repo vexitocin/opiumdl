@@ -43,7 +43,7 @@ macOS 11+ only, as Apple Silicon released with Big Sur.
 - Lossless audio
 - Auto Tags for Audio
 - Playlist and Album downloading
-- Download queue for multiple links
+- Download queue for multiple links, including text-file imports, drag-and-drop, and retrying failed or cancelled items
 - Advanced custom tag editor with presets, search, duplicate, reorder, and cleanup
 - Custom filename templates
 - Download history with duplicate warnings

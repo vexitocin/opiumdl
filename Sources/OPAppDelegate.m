@@ -42,6 +42,35 @@ static NSMenuItem *MakeMenuItem(NSString *title, id target, SEL action, NSString
     return item;
 }
 
+@interface OPLinkTextField : NSTextField
+@end
+
+@implementation OPLinkTextField
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) [self registerForDraggedTypes:@[NSPasteboardTypeString, NSPasteboardTypeURL]];
+    return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pasteboard = [sender draggingPasteboard];
+    return [pasteboard availableTypeFromArray:@[NSPasteboardTypeString, NSPasteboardTypeURL]]
+        ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pasteboard = [sender draggingPasteboard];
+    NSString *text = [pasteboard stringForType:NSPasteboardTypeURL];
+    if (!text.length) text = [pasteboard stringForType:NSPasteboardTypeString];
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!text.length) return NO;
+    [self setStringValue:text];
+    return YES;
+}
+
+@end
+
 static NSArray *OPVersionComponents(NSString *version) {
     NSString *normalized = [version hasPrefix:@"v"] ? [version substringFromIndex:1] : version;
     NSArray *parts = [normalized componentsSeparatedByString:@"."];
@@ -88,6 +117,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     NSButton *_folderBtn;
     NSProgressIndicator *_bar;
     NSTableView *_queueTable;
+    NSButton *_retryQueueBtn;
     NSButton *_clearQueueBtn;
 
     NSStatusItem *_statusItem;
@@ -283,6 +313,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
     [file addItem:MakeMenuItem(@"New Download", self, @selector(focusURLField:), @"n")];
     [file addItem:MakeMenuItem(@"Download from Clipboard", self, @selector(menuClipboard:), @"")];
+    [file addItem:MakeMenuItem(@"Import Links from Text File…", self, @selector(importLinksFromFile:), @"")];
     [file addItem:MakeMenuItem(@"Start Download", self, @selector(downloadClicked:), @"\r")];
     [file addItem:[NSMenuItem separatorItem]];
     [file addItem:MakeMenuItem(@"Choose Download Folder…", self, @selector(chooseFolder:), @"")];
@@ -389,8 +420,8 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [divider setBoxType:NSBoxSeparator];
     [v addSubview:divider];
 
-    _urlField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 286, 360, 24)];
-    [_urlField setPlaceholderString:@"Paste a YouTube or SoundCloud link…"];
+    _urlField = [[OPLinkTextField alloc] initWithFrame:NSMakeRect(20, 286, 360, 24)];
+    [_urlField setPlaceholderString:@"Paste or drop a supported media link…"];
     [_urlField setTarget:self];
     [_urlField setAction:@selector(downloadClicked:)];
     [v addSubview:_urlField];
@@ -470,11 +501,15 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [queueScroll setDocumentView:_queueTable];
     [v addSubview:queueScroll];
 
-    _clearQueueBtn = MakeButton(NSMakeRect(580, 20, 140, 28), @"Clear Finished",
+    _retryQueueBtn = MakeButton(NSMakeRect(580, 20, 64, 28), @"Retry",
+                                self, @selector(retryQueuedItem:));
+    [v addSubview:_retryQueueBtn];
+
+    _clearQueueBtn = MakeButton(NSMakeRect(648, 20, 106, 28), @"Clear Finished",
                                 self, @selector(clearQueue:));
     [v addSubview:_clearQueueBtn];
 
-    NSButton *removeBtn = MakeButton(NSMakeRect(730, 20, 110, 28), @"Remove",
+    NSButton *removeBtn = MakeButton(NSMakeRect(760, 20, 80, 28), @"Remove",
                                      self, @selector(removeQueuedItem:));
     [v addSubview:removeBtn];
 }
@@ -622,6 +657,13 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
 - (BOOL)isBusy { return _installing || _dl.state == OPStateWorking; }
 
+- (BOOL)canRetrySelectedQueueItem {
+    NSInteger row = [_queueTable selectedRow];
+    if (row < 0 || (NSUInteger)row >= _downloadQueue.count) return NO;
+    NSString *status = _downloadQueue[(NSUInteger)row][@"status"];
+    return [status isEqualToString:@"Failed"] || [status isEqualToString:@"Cancelled"];
+}
+
 - (void)refreshUI {
     BOOL working = (_dl.state == OPStateWorking);
     BOOL busy = [self isBusy];
@@ -682,6 +724,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
     [_downloadBtn setEnabled:!_installing];
     [_downloadBtn setTitle:busy ? @"Add to Queue" : @"Download"];
+    [_retryQueueBtn setEnabled:([self canRetrySelectedQueueItem] && !_installing)];
     [_clearQueueBtn setEnabled:_downloadQueue.count > 0];
     [_folderBtn setEnabled:!busy];
     [_formatPopup setEnabled:!busy];
@@ -865,6 +908,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     next[@"status"] = @"Downloading";
     _activeQueueItem = next;
     [_queueTable reloadData];
+    [self refreshUI];
     [self ensureComponents:^{
         [self startNow:next[@"link"]
                 format:next[@"format"]
@@ -881,6 +925,53 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 - (void)pasteClicked:(id)sender {
     NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
     if (s) [_urlField setStringValue:[s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+}
+
+- (void)importLinksFromFile:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    [panel setCanChooseFiles:YES];
+    [panel setCanChooseDirectories:NO];
+    [panel setAllowsMultipleSelection:NO];
+    [panel setPrompt:@"Import"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSURL *url = [panel URL];
+    if (!url) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = @"No file was selected";
+        alert.informativeText = @"Choose a text file containing one link per line.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
+
+    NSError *error = nil;
+    NSString *contents = [NSString stringWithContentsOfURL:url
+                                                  encoding:NSUTF8StringEncoding
+                                                     error:&error];
+    if (!contents) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = @"Couldn't read the link file";
+        alert.informativeText = error.localizedDescription ?: @"The file isn't readable text.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
+    if (![[contents stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"No links found";
+        alert.informativeText = @"The selected text file is empty.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+        return;
+    }
+
+    NSString *pendingLink = [_urlField stringValue];
+    [self beginDownload:contents];
+    if (pendingLink.length) [_urlField setStringValue:pendingLink];
 }
 
 - (void)downloadClicked:(id)sender { [self beginDownload:[_urlField stringValue]]; }
@@ -1027,6 +1118,57 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [self updateTagSummary];
 }
 
+- (NSMenu *)tableView:(NSTableView *)tableView menuForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    if (tableView != _queueTable || row < 0 || (NSUInteger)row >= _downloadQueue.count) return nil;
+
+    [_queueTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+    NSDictionary *item = _downloadQueue[(NSUInteger)row];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Queue Item"];
+    [menu addItem:MakeMenuItem(@"Copy Link", self, @selector(copySelectedQueueLink:), @"")];
+
+    NSMenuItem *open = MakeMenuItem(@"Open Link in Browser", self, @selector(openSupportedSite:), @"");
+    [open setRepresentedObject:[NSURL URLWithString:item[@"link"] ?: @""]];
+    [menu addItem:open];
+
+    NSString *status = item[@"status"] ?: @"";
+    if ([status isEqualToString:@"Failed"] || [status isEqualToString:@"Cancelled"]) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        [menu addItem:MakeMenuItem(@"Retry", self, @selector(retryQueuedItem:), @"")];
+    }
+    return menu;
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    if ([notification object] == _queueTable) {
+        [_retryQueueBtn setEnabled:([self canRetrySelectedQueueItem] && !_installing)];
+    }
+}
+
+- (void)copySelectedQueueLink:(id)sender {
+    NSInteger row = [_queueTable selectedRow];
+    if (row < 0 || (NSUInteger)row >= _downloadQueue.count) return;
+    NSString *link = _downloadQueue[(NSUInteger)row][@"link"] ?: @"";
+    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+    [pasteboard clearContents];
+    if (![pasteboard setString:link forType:NSPasteboardTypeString]) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleCritical;
+        alert.messageText = @"Couldn't copy the link";
+        alert.informativeText = @"The link couldn't be written to the clipboard.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
+}
+
+- (void)retryQueuedItem:(id)sender {
+    if (_installing || ![self canRetrySelectedQueueItem]) return;
+    NSMutableDictionary *item = _downloadQueue[(NSUInteger)[_queueTable selectedRow]];
+    item[@"status"] = @"Queued";
+    [_queueTable reloadData];
+    [self refreshUI];
+    [self startNextQueuedJob];
+}
+
 - (void)clearQueue:(id)sender {
     NSMutableArray *remaining = [NSMutableArray array];
     for (NSMutableDictionary *item in _downloadQueue) {
@@ -1039,6 +1181,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     }
     _downloadQueue = remaining;
     [_queueTable reloadData];
+    [self refreshUI];
 }
 
 - (void)removeQueuedItem:(id)sender {
@@ -1048,6 +1191,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     if (item == _activeQueueItem || [item[@"status"] isEqualToString:@"Downloading"]) return;
     [_downloadQueue removeObjectAtIndex:(NSUInteger)row];
     [_queueTable reloadData];
+    [self refreshUI];
 }
 
 - (void)addTagRow:(id)sender {
