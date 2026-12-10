@@ -36,6 +36,12 @@ static NSButton *MakeButton(NSRect frame, NSString *title, id target, SEL action
     return b;
 }
 
+static NSMenuItem *MakeMenuItem(NSString *title, id target, SEL action, NSString *key) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
+    [item setTarget:target];
+    return item;
+}
+
 static NSArray *OPVersionComponents(NSString *version) {
     NSString *normalized = [version hasPrefix:@"v"] ? [version substringFromIndex:1] : version;
     NSArray *parts = [normalized componentsSeparatedByString:@"."];
@@ -249,30 +255,103 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     _qualityMenuItems = items;
 }
 
-#pragma mark - Main menu (needed so ⌘V / ⌘Q work)
+#pragma mark - Main menu
 
 - (void)buildMainMenu {
     NSMenu *bar = [[NSMenu alloc] init];
 
-    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    NSMenuItem *appItem = MakeMenuItem(@"Opium", nil, NULL, @"");
     [bar addItem:appItem];
     NSMenu *app = [[NSMenu alloc] initWithTitle:@"Opium"];
-    [app addItemWithTitle:@"Hide Opium" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:MakeMenuItem(@"About Opium", NSApp, @selector(orderFrontStandardAboutPanel:), @"")];
     [app addItem:[NSMenuItem separatorItem]];
-    [app addItemWithTitle:@"Quit Opium" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenuItem *services = MakeMenuItem(@"Services", nil, NULL, @"");
+    [services setSubmenu:[NSApp servicesMenu]];
+    [app addItem:services];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItem:MakeMenuItem(@"Hide Opium", nil, @selector(hide:), @"h")];
+    NSMenuItem *hideOthers = MakeMenuItem(@"Hide Others", nil, @selector(hideOtherApplications:), @"h");
+    [hideOthers setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagOption)];
+    [app addItem:hideOthers];
+    [app addItem:MakeMenuItem(@"Show All", nil, @selector(unhideAllApplications:), @"")];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItem:MakeMenuItem(@"Quit Opium", nil, @selector(terminate:), @"q")];
     [appItem setSubmenu:app];
 
-    NSMenuItem *editItem = [[NSMenuItem alloc] init];
+    NSMenuItem *fileItem = MakeMenuItem(@"File", nil, NULL, @"");
+    [bar addItem:fileItem];
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    [file addItem:MakeMenuItem(@"New Download", self, @selector(focusURLField:), @"n")];
+    [file addItem:MakeMenuItem(@"Download from Clipboard", self, @selector(menuClipboard:), @"")];
+    [file addItem:MakeMenuItem(@"Start Download", self, @selector(downloadClicked:), @"\r")];
+    [file addItem:[NSMenuItem separatorItem]];
+    [file addItem:MakeMenuItem(@"Choose Download Folder…", self, @selector(chooseFolder:), @"")];
+    [file addItem:MakeMenuItem(@"Custom Tags…", self, @selector(showTagsWindow:), @"")];
+    [file addItem:MakeMenuItem(@"Download History…", self, @selector(showDownloadHistory:), @"")];
+    [file addItem:[NSMenuItem separatorItem]];
+    [file addItem:MakeMenuItem(@"Close Window", self, @selector(closeMainWindow:), @"w")];
+    [fileItem setSubmenu:file];
+
+    NSMenuItem *editItem = MakeMenuItem(@"Edit", nil, NULL, @"");
     [bar addItem:editItem];
     NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
-    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
-    [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+    [edit addItem:MakeMenuItem(@"Undo", nil, @selector(undo:), @"z")];
+    [edit addItem:MakeMenuItem(@"Redo", nil, @selector(redo:), @"Z")];
     [edit addItem:[NSMenuItem separatorItem]];
-    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItem:MakeMenuItem(@"Cut", nil, @selector(cut:), @"x")];
+    [edit addItem:MakeMenuItem(@"Copy", nil, @selector(copy:), @"c")];
+    [edit addItem:MakeMenuItem(@"Paste", nil, @selector(paste:), @"v")];
+    [edit addItem:MakeMenuItem(@"Select All", nil, @selector(selectAll:), @"a")];
     [editItem setSubmenu:edit];
+
+    NSMenuItem *windowItem = MakeMenuItem(@"Window", nil, NULL, @"");
+    [bar addItem:windowItem];
+    NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+    [windowMenu addItem:MakeMenuItem(@"Show Main Window", self, @selector(menuShowWindow:), @"")];
+    [windowMenu addItem:[NSMenuItem separatorItem]];
+    [windowMenu addItem:MakeMenuItem(@"Minimize", nil, @selector(performMiniaturize:), @"m")];
+    [windowMenu addItem:MakeMenuItem(@"Zoom", nil, @selector(performZoom:), @"")];
+    [windowMenu addItem:[NSMenuItem separatorItem]];
+    [windowMenu addItem:MakeMenuItem(@"Bring All to Front", nil, @selector(arrangeInFront:), @"")];
+    [windowItem setSubmenu:windowMenu];
+    [NSApp setWindowsMenu:windowMenu];
+
+    NSMenuItem *helpItem = MakeMenuItem(@"Help", nil, NULL, @"");
+    [bar addItem:helpItem];
+    NSMenu *help = [[NSMenu alloc] initWithTitle:@"Help"];
+    NSMenuItem *githubItem = MakeMenuItem(@"Opium on GitHub", self, @selector(openSupportedSite:), @"");
+    [githubItem setRepresentedObject:[NSURL URLWithString:@"https://github.com/vexitocin/opiumdl"]];
+    [help addItem:githubItem];
+    [help addItem:[NSMenuItem separatorItem]];
+
+    NSMenu *sites = [[NSMenu alloc] initWithTitle:@"Popular Supported Sites"];
+    NSArray *popularSites = @[
+        @{@"name": @"YouTube", @"url": @"https://www.youtube.com/"},
+        @{@"name": @"SoundCloud", @"url": @"https://soundcloud.com/"},
+        @{@"name": @"TikTok", @"url": @"https://www.tiktok.com/"},
+        @{@"name": @"Instagram", @"url": @"https://www.instagram.com/"},
+        @{@"name": @"Facebook", @"url": @"https://www.facebook.com/"},
+        @{@"name": @"X (Twitter)", @"url": @"https://x.com/"},
+        @{@"name": @"Reddit", @"url": @"https://www.reddit.com/"},
+        @{@"name": @"Vimeo", @"url": @"https://vimeo.com/"},
+        @{@"name": @"Twitch", @"url": @"https://www.twitch.tv/"},
+        @{@"name": @"Dailymotion", @"url": @"https://www.dailymotion.com/"},
+        @{@"name": @"Bandcamp", @"url": @"https://bandcamp.com/"},
+        @{@"name": @"Bilibili", @"url": @"https://www.bilibili.com/"},
+    ];
+    for (NSDictionary *site in popularSites) {
+        NSMenuItem *siteItem = MakeMenuItem(site[@"name"], self, @selector(openSupportedSite:), @"");
+        [siteItem setRepresentedObject:[NSURL URLWithString:site[@"url"]]];
+        [sites addItem:siteItem];
+    }
+    NSMenuItem *sitesItem = MakeMenuItem(@"Popular Supported Sites", nil, NULL, @"");
+    [sitesItem setSubmenu:sites];
+    [help addItem:sitesItem];
+    NSMenuItem *fullList = MakeMenuItem(@"Full yt-dlp Supported Sites List…", self, @selector(openSupportedSite:), @"");
+    [fullList setRepresentedObject:[NSURL URLWithString:@"https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md"]];
+    [help addItem:fullList];
+    [helpItem setSubmenu:help];
+    [NSApp setHelpMenu:help];
 
     [NSApp setMainMenu:bar];
 }
@@ -407,6 +486,26 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 - (void)showWindow {
     [NSApp activateIgnoringOtherApps:YES];
     [_window makeKeyAndOrderFront:nil];
+}
+
+- (void)focusURLField:(id)sender {
+    [self showWindow];
+    [_window makeFirstResponder:_urlField];
+}
+
+- (void)closeMainWindow:(id)sender {
+    [_window performClose:sender];
+}
+
+- (void)openSupportedSite:(NSMenuItem *)sender {
+    NSURL *url = [sender representedObject];
+    if (!url || [[NSWorkspace sharedWorkspace] openURL:url]) return;
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"Couldn't open the link";
+    alert.informativeText = @"macOS couldn't open this website in your default browser.";
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
 }
 
 #pragma mark - Menu bar item
@@ -817,69 +916,77 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
         return;
     }
 
-    _tagsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 540, 400)
-                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+    _tagsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 700, 480)
+                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
                                                  backing:NSBackingStoreBuffered defer:NO];
-    [_tagsWindow setTitle:@"Opium — Custom Tags"];
+    [_tagsWindow setTitle:@"Custom Tags"];
     [_tagsWindow setReleasedWhenClosed:NO];
     [_tagsWindow setDelegate:self];
     [_tagsWindow center];
     NSView *content = [_tagsWindow contentView];
 
-    [content addSubview:MakeLabel(NSMakeRect(18, 362, 504, 20),
-        @"Manage the metadata fields embedded in downloaded files.",
+    [content addSubview:MakeLabel(NSMakeRect(24, 438, 652, 26),
+        @"Audio Metadata", [NSFont boldSystemFontOfSize:18], OPAccent())];
+    [content addSubview:MakeLabel(NSMakeRect(24, 414, 652, 18),
+        @"Metadata fields embedded in compatible audio downloads.",
         [NSFont systemFontOfSize:12], [NSColor secondaryLabelColor])];
 
-    [content addSubview:MakeLabel(NSMakeRect(18, 326, 48, 20),
+    NSBox *tagDivider = [[NSBox alloc] initWithFrame:NSMakeRect(24, 406, 652, 1)];
+    [tagDivider setBoxType:NSBoxSeparator];
+    [content addSubview:tagDivider];
+
+    [content addSubview:MakeLabel(NSMakeRect(24, 380, 48, 20),
         @"Preset:", [NSFont systemFontOfSize:12], nil)];
-    _tagPresetPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(68, 322, 170, 26) pullsDown:NO];
+    _tagPresetPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(76, 375, 210, 26) pullsDown:NO];
     [_tagPresetPopup addItemsWithTitles:@[@"Choose a preset…", @"Music", @"Album", @"Video", @"Podcast"]];
     [_tagPresetPopup setTarget:self];
     [_tagPresetPopup setAction:@selector(tagPresetChanged:)];
     [content addSubview:_tagPresetPopup];
 
-    [content addSubview:MakeLabel(NSMakeRect(252, 326, 48, 20),
+    [content addSubview:MakeLabel(NSMakeRect(316, 380, 48, 20),
         @"Search:", [NSFont systemFontOfSize:12], nil)];
-    _tagSearchField = [[NSTextField alloc] initWithFrame:NSMakeRect(302, 323, 220, 24)];
+    _tagSearchField = [[NSTextField alloc] initWithFrame:NSMakeRect(368, 376, 308, 24)];
     [_tagSearchField setPlaceholderString:@"Find a tag"];
     [_tagSearchField setTarget:self];
     [_tagSearchField setAction:@selector(searchTags:)];
     [content addSubview:_tagSearchField];
 
-    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18, 92, 504, 218)];
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(24, 104, 652, 258)];
     [scroll setHasVerticalScroller:YES];
     [scroll setBorderType:NSBezelBorder];
     _tagsTable = [[NSTableView alloc] initWithFrame:[[scroll contentView] bounds]];
     [_tagsTable setDataSource:self];
     [_tagsTable setDelegate:self];
     [_tagsTable setUsesAlternatingRowBackgroundColors:YES];
+    [_tagsTable setRowHeight:24];
+    [_tagsTable setGridStyleMask:NSTableViewSolidHorizontalGridLineMask];
 
     NSTableColumn *keyCol = [[NSTableColumn alloc] initWithIdentifier:@"key"];
     [[keyCol headerCell] setStringValue:@"Tag"];
-    [keyCol setWidth:145];
+    [keyCol setWidth:170];
     [keyCol setEditable:YES];
     [_tagsTable addTableColumn:keyCol];
 
     NSTableColumn *valueCol = [[NSTableColumn alloc] initWithIdentifier:@"value"];
     [[valueCol headerCell] setStringValue:@"Value"];
-    [valueCol setWidth:345];
+    [valueCol setWidth:455];
     [valueCol setEditable:YES];
     [_tagsTable addTableColumn:valueCol];
 
     [scroll setDocumentView:_tagsTable];
     [content addSubview:scroll];
 
-    _tagSummaryLabel = MakeLabel(NSMakeRect(18, 64, 504, 20), @"",
+    _tagSummaryLabel = MakeLabel(NSMakeRect(24, 76, 652, 18), @"",
                                  [NSFont systemFontOfSize:11], [NSColor secondaryLabelColor]);
     [content addSubview:_tagSummaryLabel];
 
-    [content addSubview:MakeButton(NSMakeRect(18, 18, 80, 28), @"Add", self, @selector(addTagRow:))];
-    [content addSubview:MakeButton(NSMakeRect(104, 18, 80, 28), @"Duplicate", self, @selector(duplicateTagRow:))];
-    [content addSubview:MakeButton(NSMakeRect(190, 18, 80, 28), @"Remove", self, @selector(removeTagRow:))];
-    [content addSubview:MakeButton(NSMakeRect(276, 18, 48, 28), @"Up", self, @selector(moveTagUp:))];
-    [content addSubview:MakeButton(NSMakeRect(330, 18, 48, 28), @"Down", self, @selector(moveTagDown:))];
-    [content addSubview:MakeButton(NSMakeRect(384, 18, 70, 28), @"Clean", self, @selector(cleanTagRows:))];
-    [content addSubview:MakeButton(NSMakeRect(460, 18, 62, 28), @"Done", self, @selector(closeTagsWindow:))];
+    [content addSubview:MakeButton(NSMakeRect(24, 24, 72, 28), @"Add", self, @selector(addTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(104, 24, 92, 28), @"Duplicate", self, @selector(duplicateTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(204, 24, 76, 28), @"Remove", self, @selector(removeTagRow:))];
+    [content addSubview:MakeButton(NSMakeRect(360, 24, 78, 28), @"Move Up", self, @selector(moveTagUp:))];
+    [content addSubview:MakeButton(NSMakeRect(446, 24, 94, 28), @"Move Down", self, @selector(moveTagDown:))];
+    [content addSubview:MakeButton(NSMakeRect(548, 24, 64, 28), @"Clean", self, @selector(cleanTagRows:))];
+    [content addSubview:MakeButton(NSMakeRect(620, 24, 56, 28), @"Done", self, @selector(closeTagsWindow:))];
 
     [NSApp activateIgnoringOtherApps:YES];
     [_tagsWindow makeKeyAndOrderFront:nil];

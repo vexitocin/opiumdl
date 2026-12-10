@@ -45,17 +45,13 @@ macOS 11+ only, as Apple Silicon released with Big Sur.
 - Playlist and Album downloading
 - Download queue for multiple links
 - Advanced custom tag editor with presets, search, duplicate, reorder, and cleanup
-- Custom yt-dlp filename templates
-- Download history with duplicate-link warnings
-- System notifications and quick playback of the latest download
+- Custom filename templates
+- Download history with duplicate warnings
+- Notifications (On supported versions) and quick playback of the latest download
 
-### Build and package
+### Download it!
 
-The macOS GitHub Actions workflow builds a universal app and creates an installer
-package. Run it from the Actions tab, push to `main`, or push a `v*` tag.
-Tag builds publish `Opium.pkg` and its SHA-256 checksum to a GitHub release.
-Use **Check for Opium Updates…** in the menu bar menu to find and open the latest
-release installer. macOS Installer will ask you to approve installation.
+Find the latest release in the releases tab!
 
 ### Issues and Pull Requests:
 If you encounter a Bug, or would like to contribute to opiumdl, you can!
