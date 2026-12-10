@@ -281,7 +281,7 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
 
 - (void)buildWindow {
     NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 340)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 860, 420)
                                           styleMask:style
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
@@ -290,32 +290,51 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [_window center];
     NSView *v = [_window contentView];
 
-    [v addSubview:MakeLabel(NSMakeRect(20, 292, 120, 36), @"Opium",
-                            [NSFont boldSystemFontOfSize:28], OPAccent())];
-    [v addSubview:MakeLabel(NSMakeRect(140, 296, 240, 20), @"YouTube, SoundCloud & more",
-                            [NSFont systemFontOfSize:13], [NSColor grayColor])];
+    NSString *logoPath = [[NSBundle mainBundle] pathForResource:@"opiumdl" ofType:@"png"];
+    NSImage *logo = logoPath ? [[NSImage alloc] initWithContentsOfFile:logoPath] : nil;
+    if (logo) {
+        NSImageView *logoView = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 338, 210, 75)];
+        [logoView setImage:logo];
+        [logoView setImageScaling:NSImageScaleProportionallyUpOrDown];
+        [logoView setAccessibilityDescription:@"Opium"];
+        [v addSubview:logoView];
+    } else {
+        [v addSubview:MakeLabel(NSMakeRect(20, 357, 210, 36), @"Opium",
+                                [NSFont boldSystemFontOfSize:28], OPAccent())];
+    }
+    [v addSubview:MakeLabel(NSMakeRect(250, 374, 290, 20), @"YouTube, SoundCloud & more",
+                            [NSFont systemFontOfSize:13], [NSColor secondaryLabelColor])];
+    [v addSubview:MakeLabel(NSMakeRect(250, 350, 290, 18), @"Audio, video and playlists in one place",
+                            [NSFont systemFontOfSize:11], [NSColor tertiaryLabelColor])];
 
-    _urlField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 252, 345, 24)];
+    NSBox *divider = [[NSBox alloc] initWithFrame:NSMakeRect(560, 20, 1, 380)];
+    [divider setBoxType:NSBoxSeparator];
+    [v addSubview:divider];
+
+    _urlField = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 286, 360, 24)];
     [_urlField setPlaceholderString:@"Paste a YouTube or SoundCloud link…"];
     [_urlField setTarget:self];
     [_urlField setAction:@selector(downloadClicked:)];
     [v addSubview:_urlField];
-    [v addSubview:MakeButton(NSMakeRect(372, 250, 68, 28), @"Paste", self, @selector(pasteClicked:))];
+    [v addSubview:MakeButton(NSMakeRect(390, 284, 68, 28), @"Paste", self, @selector(pasteClicked:))];
+    _downloadBtn = MakeButton(NSMakeRect(466, 282, 94, 32), @"Download", self, @selector(downloadClicked:));
+    [_downloadBtn setKeyEquivalent:@"\r"];
+    [v addSubview:_downloadBtn];
 
-    [v addSubview:MakeLabel(NSMakeRect(20, 217, 50, 17), @"Format:", [NSFont systemFontOfSize:13], nil)];
-    _formatPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(72, 212, 150, 26) pullsDown:NO];
+    [v addSubview:MakeLabel(NSMakeRect(20, 250, 50, 17), @"Format:", [NSFont systemFontOfSize:13], nil)];
+    _formatPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(72, 245, 180, 26) pullsDown:NO];
     for (NSDictionary *f in _formats) [_formatPopup addItemWithTitle:f[@"title"]];
     [_formatPopup setTarget:self];
     [_formatPopup setAction:@selector(formatChanged:)];
     [v addSubview:_formatPopup];
 
-    [v addSubview:MakeLabel(NSMakeRect(235, 217, 52, 17), @"Quality:", [NSFont systemFontOfSize:13], nil)];
-    _qualityPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(290, 212, 150, 26) pullsDown:NO];
+    [v addSubview:MakeLabel(NSMakeRect(274, 250, 56, 17), @"Quality:", [NSFont systemFontOfSize:13], nil)];
+    _qualityPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(332, 245, 160, 26) pullsDown:NO];
     [_qualityPopup setTarget:self];
     [_qualityPopup setAction:@selector(qualityChanged:)];
     [v addSubview:_qualityPopup];
 
-    _embedCheck = [[NSButton alloc] initWithFrame:NSMakeRect(20, 176, 200, 22)];
+    _embedCheck = [[NSButton alloc] initWithFrame:NSMakeRect(20, 205, 220, 22)];
     [_embedCheck setButtonType:NSButtonTypeSwitch];
     [_embedCheck setTitle:@"Cover art & tags"];
     [_embedCheck setState:[[self prefs] boolForKey:kEmbed] ? 1 : 0];
@@ -323,37 +342,35 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [_embedCheck setAction:@selector(embedToggled:)];
     [v addSubview:_embedCheck];
 
-    _tagsButton = MakeButton(NSMakeRect(20, 126, 160, 28), @"Custom Tags…", self, @selector(showTagsWindow:));
+    _tagsButton = MakeButton(NSMakeRect(20, 158, 160, 28), @"Custom Tags…", self, @selector(showTagsWindow:));
     [v addSubview:_tagsButton];
+    [v addSubview:MakeLabel(NSMakeRect(190, 163, 330, 18), @"Add or edit audio metadata before saving",
+                            [NSFont systemFontOfSize:11], [NSColor secondaryLabelColor])];
 
-    _downloadBtn = MakeButton(NSMakeRect(350, 126, 90, 32), @"Download", self, @selector(downloadClicked:));
-    [_downloadBtn setKeyEquivalent:@"\r"];
-    [v addSubview:_downloadBtn];
-
-    _bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 91, 420, 12)];
+    _bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 125, 540, 12)];
     [_bar setMinValue:0];
     [_bar setMaxValue:100];
     [_bar setIndeterminate:YES];
     [_bar setHidden:YES];
     [v addSubview:_bar];
 
-    _statusLabel = MakeLabel(NSMakeRect(20, 39, 420, 45), @"", [NSFont systemFontOfSize:12], nil);
+    _statusLabel = MakeLabel(NSMakeRect(20, 73, 540, 42), @"", [NSFont systemFontOfSize:12], nil);
     [[_statusLabel cell] setWraps:YES];
     [[_statusLabel cell] setLineBreakMode:NSLineBreakByWordWrapping];
     [v addSubview:_statusLabel];
 
-    _folderBtn = MakeButton(NSMakeRect(20, 10, 230, 26), @"", self, @selector(chooseFolder:));
+    _folderBtn = MakeButton(NSMakeRect(20, 20, 280, 28), @"", self, @selector(chooseFolder:));
     [v addSubview:_folderBtn];
     [self updateFolderButton];
 
-    _actionBtn = MakeButton(NSMakeRect(320, 10, 120, 26), @"", self, @selector(actionClicked:));
+    _actionBtn = MakeButton(NSMakeRect(440, 20, 120, 28), @"", self, @selector(actionClicked:));
     [_actionBtn setHidden:YES];
     [v addSubview:_actionBtn];
 
-    [v addSubview:MakeLabel(NSMakeRect(480, 292, 260, 20), @"Download Queue",
+    [v addSubview:MakeLabel(NSMakeRect(580, 378, 260, 20), @"Download Queue",
                             [NSFont boldSystemFontOfSize:13], OPAccent())];
 
-    NSScrollView *queueScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(480, 40, 260, 242)];
+    NSScrollView *queueScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(580, 70, 260, 292)];
     [queueScroll setHasVerticalScroller:YES];
     [queueScroll setBorderType:NSBezelBorder];
     _queueTable = [[NSTableView alloc] initWithFrame:[[queueScroll contentView] bounds]];
@@ -375,11 +392,11 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
     [queueScroll setDocumentView:_queueTable];
     [v addSubview:queueScroll];
 
-    _clearQueueBtn = MakeButton(NSMakeRect(480, 10, 120, 26), @"Clear Finished",
+    _clearQueueBtn = MakeButton(NSMakeRect(580, 20, 140, 28), @"Clear Finished",
                                 self, @selector(clearQueue:));
     [v addSubview:_clearQueueBtn];
 
-    NSButton *removeBtn = MakeButton(NSMakeRect(620, 10, 120, 26), @"Remove",
+    NSButton *removeBtn = MakeButton(NSMakeRect(730, 20, 110, 28), @"Remove",
                                      self, @selector(removeQueuedItem:));
     [v addSubview:removeBtn];
 }

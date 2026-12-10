@@ -8,6 +8,12 @@ on:
       - "v*"
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: Version to publish when manually creating a release
+        required: true
+        default: "2.2"
+        type: string
 
 permissions:
   contents: write
@@ -28,27 +34,43 @@ jobs:
       - name: Select Xcode
         run: sudo xcode-select --switch /Applications/Xcode.app
 
-      - name: Build application
+      - name: Determine release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.release_version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$VERSION" == "$GITHUB_REF_NAME" ]] || [[ -z "$VERSION" ]]; then
-            VERSION="2.0"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            VERSION="${INPUT_VERSION:-2.2}"
+            RELEASE_TAG="v${VERSION}"
           fi
+          if [[ ! "$VERSION" =~ ^[0-9]+([.][0-9]+){1,2}$ ]]; then
+            echo "Release version must be numeric, such as 2.2 or 2.2.0." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build application
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
           APP_VERSION="$VERSION" ./build.sh
 
       - name: Verify application
         run: |
           test -f build/Opium.app/Contents/MacOS/Opium
           test -f build/Opium.app/Contents/Info.plist
+          test -f build/Opium.app/Contents/Resources/opiumdl.png
           lipo -info build/Opium.app/Contents/MacOS/Opium
 
       - name: Create macOS package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$VERSION" == "$GITHUB_REF_NAME" ]] || [[ -z "$VERSION" ]]; then
-            VERSION="2.0"
-          fi
           pkgbuild \
             --component build/Opium.app \
             --install-location /Applications \
@@ -72,12 +94,14 @@ jobs:
           if-no-files-found: error
 
       - name: Create GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$RELEASE_TAG" \
+            --target "$GITHUB_SHA" \
             --title "Opium ${VERSION}" \
             --generate-notes \
             dist/Opium.pkg \
