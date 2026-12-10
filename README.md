@@ -49,6 +49,14 @@ macOS 11+ only, as Apple Silicon released with Big Sur.
 - Download history with duplicate warnings
 - Notifications (On supported versions) and quick playback of the latest download
 
+### AI Usage
+
+AI tools were used as a development aid for parts of the code, including investigating errors, suggesting fixes, and refining the implementation.
+
+Opium is not 'Vibecoded', I have written most of the code myself, on my 2008 iMac!
+
+AI usage for Pull Requests is allowed, but be honest if you have used it.
+
 ### Download it!
 
 Find the latest release in the releases tab!
