@@ -12,7 +12,6 @@ on:
       release_version:
         description: Version to publish when manually creating a release
         required: true
-        default: "2.2"
         type: string
 
 permissions:
