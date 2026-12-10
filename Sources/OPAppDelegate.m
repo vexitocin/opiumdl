@@ -296,7 +296,6 @@ static NSComparisonResult OPCompareVersions(NSArray *left, NSArray *right) {
         NSImageView *logoView = [[NSImageView alloc] initWithFrame:NSMakeRect(20, 338, 210, 75)];
         [logoView setImage:logo];
         [logoView setImageScaling:NSImageScaleProportionallyUpOrDown];
-        [logoView setAccessibilityDescription:@"Opium"];
         [v addSubview:logoView];
     } else {
         [v addSubview:MakeLabel(NSMakeRect(20, 357, 210, 36), @"Opium",
