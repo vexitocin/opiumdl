@@ -17,7 +17,7 @@
 opiumdl currently supports macOS 10.13 and later:
 - OS X 10.13 High Sierra
 - OS X 10.14 Mojave
-- OS X 10.15 Catalina
+- **OS X 10.15 Catalina** (Works Best)
 - macOS 11 Big Sur
 - macOS 12 Monterey
 - macOS 13 Ventura 
